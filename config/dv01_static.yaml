@@ -1,0 +1,15 @@
+# Approximate SOFR swap DV01 in USD per 1mm notional (per bp).
+# Tune against your desk's risk; used only for package ratio checks + weighted levels.
+tolerance: 0.15
+dv01_per_mm:
+  "1y": 0.95
+  "2y": 1.90
+  "3y": 2.80
+  "4y": 3.65
+  "5y": 4.50
+  "7y": 6.10
+  "10y": 8.50
+  "12y": 9.80
+  "15y": 11.50
+  "20y": 14.00
+  "30y": 17.00
