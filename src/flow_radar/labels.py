@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 from flow_radar.models import StructureType, SwapLeg
 
@@ -17,7 +17,6 @@ def format_rate(rate: float) -> str:
 
 
 def format_level_bp(level: float) -> str:
-    # Integer-ish bp when close; else one decimal
     if abs(level - round(level)) < 1e-6:
         return str(int(round(level)))
     return f"{level:.1f}".rstrip("0").rstrip(".")
@@ -29,32 +28,55 @@ def format_size_mm(size_mm: float) -> str:
     return f"{size_mm:.2f}".rstrip("0").rstrip(".")
 
 
-def outright_label(leg: SwapLeg) -> str:
-    size = format_size_mm(leg.notional_mm)
-    base = f"{leg.tenor_label} SFR {size}mm"
-    if leg.fixed_rate_pct is None:
+def format_start(forward_start_years: float) -> str:
+    """Forward start: months under a year (2m), else years (1y, 1.5y)."""
+    if forward_start_years < 1:
+        return f"{max(1, round(forward_start_years * 12))}m"
+    if abs(forward_start_years - round(forward_start_years)) < 0.05:
+        return f"{round(forward_start_years)}y"
+    return f"{forward_start_years:.1f}y"
+
+
+def _spread_point(tenor_label: str) -> str:
+    return tenor_label[:-1] if tenor_label.endswith("y") else tenor_label
+
+
+def _shared_start(legs: Sequence[SwapLeg]) -> Optional[str]:
+    starts = {round(leg.forward_start_years, 4) for leg in legs}
+    if len(starts) != 1:
+        return None
+    (start,) = starts
+    return format_start(start) if start > 0 else None
+
+
+def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
+    tenor = leg.tenor_label
+    if leg.forward_start_years > 0:
+        tenor = f"{format_start(leg.forward_start_years)}{tenor}"
+    base = f"{tenor} SFR {format_size_mm(leg.notional_mm)}mm"
+    if level is None:
         return base
-    return f"{base} {format_rate(leg.fixed_rate_pct)}"
+    return f"{base} {format_rate(level)}"
 
 
-def spread_label(
-    short_label: str, long_label: str, size_mm: float, level_bp: Optional[float]
-) -> str:
-    short_n = short_label.rstrip("y")
-    long_n = long_label.rstrip("y")
-    size = format_size_mm(size_mm)
-    base = f"{short_n}s{long_n}s {size}mm"
+def spread_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
+    short, long = legs
+    tenors = f"{_spread_point(short.tenor_label)}s{_spread_point(long.tenor_label)}s"
+    start = _shared_start(legs)
+    if start:
+        tenors += f" fwd {start}"
+    base = f"{tenors} {format_size_mm(short.notional_mm)}mm"
     if level_bp is None:
         return base
     return f"{base} {format_level_bp(level_bp)}"
 
 
-def fly_label(
-    tenors: tuple[str, str, str], size_mm: float, level_bp: Optional[float]
-) -> str:
-    joined = "".join(tenors)
-    size = format_size_mm(size_mm)
-    base = f"{joined} Fly {size}mm"
+def fly_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
+    tenors = "".join(leg.tenor_label for leg in legs)
+    start = _shared_start(legs)
+    if start:
+        tenors += f" fwd {start}"
+    base = f"{tenors} Fly {format_size_mm(legs[0].notional_mm)}mm"
     if level_bp is None:
         return base
     return f"{base} {format_level_bp(level_bp)}"

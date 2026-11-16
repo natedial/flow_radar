@@ -81,15 +81,27 @@ class SwapLeg:
 
 @dataclass(frozen=True)
 class StructureHit:
+    structure_key: str                 # sha1 of the sorted leg keys, first 16 hex chars
     structure_type: StructureType
     label: str
     tenors: tuple[str, ...]
-    size_mm: float
+    size_mm: float                     # outright: notional; spread: short leg; fly: shorter wing
+    dv01: float                        # USD per bp of the leg that defines size_mm
+    meaningful: bool
     level: Optional[float]
+    level_source: LevelSource
+    raw_package_value: Optional[float]
+    package_agrees: Optional[bool]
     confidence: Confidence
-    legs: tuple[SwapLeg, ...]
-    timestamp: datetime
+    legs: tuple[SwapLeg, ...]          # ascending tenor_years
+    execution_ts: datetime
+    event_ts: datetime
+    status: str = "active"
+
+    @property
+    def leg_keys(self) -> tuple[str, ...]:
+        return tuple(leg.leg_key for leg in self.legs)
 
     @property
     def leg_ids(self) -> tuple[str, ...]:
-        return tuple(leg.leg_key for leg in self.legs)
+        return self.leg_keys

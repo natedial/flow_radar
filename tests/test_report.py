@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from flow_radar.models import Confidence, StructureHit, StructureType, SwapLeg
+from flow_radar.models import Confidence, LevelSource, StructureHit, StructureType, SwapLeg
 from flow_radar.report import build_report, format_report
 
 from conftest import make_leg
@@ -12,14 +12,22 @@ def _hit(structure_type: StructureType, label: str, level: float | None = 0.0) -
     ts = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
     leg = make_leg(leg_key="a", event_ts=ts, notional_mm=100, rate=4.0)
     return StructureHit(
+        structure_key="k",
         structure_type=structure_type,
         label=label,
         tenors=("10y",),
         size_mm=100,
+        dv01=85_000.0,
+        meaningful=True,
         level=level,
+        level_source=LevelSource.LEG_RATES if level is not None else LevelSource.UNRECOVERED,
+        raw_package_value=None,
+        package_agrees=None,
         confidence=Confidence.HIGH,
         legs=(leg,),
-        timestamp=ts,
+        execution_ts=ts,
+        event_ts=ts,
+        status="active",
     )
 
 

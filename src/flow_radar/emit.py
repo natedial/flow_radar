@@ -12,7 +12,7 @@ def hits_to_frame(hits: list[StructureHit]) -> pd.DataFrame:
     for hit in hits:
         rows.append(
             {
-                "timestamp": hit.timestamp.isoformat(),
+                "timestamp": hit.execution_ts.isoformat(),
                 "structure_type": hit.structure_type.value,
                 "label": hit.label,
                 "tenors": "|".join(hit.tenors),

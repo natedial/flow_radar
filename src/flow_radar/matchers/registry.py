@@ -35,31 +35,30 @@ def _partition_by_package(legs: list[SwapLeg]) -> list[list[SwapLeg]]:
 
 
 def _match_small_cluster(
-    legs: list[SwapLeg], dv01: Dv01Provider
+    legs: list[SwapLeg], dv01: Dv01Provider, *, linked: bool
 ) -> list[StructureHit]:
-    package_pool = [leg for leg in legs if is_benchmark_tenor(leg.tenor_label)]
-    leftovers = [leg for leg in legs if not is_benchmark_tenor(leg.tenor_label)]
-    remaining = list(package_pool)
+    """Inside an SDR-linked package every tenor may pair (the link is the
+    evidence). In the unlinked same-timestamp pool only benchmark tenors with
+    the same start date may pair, because coincidence is too likely."""
+    if linked:
+        remaining, leftovers = list(legs), []
+    else:
+        remaining = [leg for leg in legs if is_benchmark_tenor(leg.tenor_label)]
+        leftovers = [leg for leg in legs if not is_benchmark_tenor(leg.tenor_label)]
+    same_start = not linked
     hits: list[StructureHit] = []
 
     while True:
-        fly = try_match_fly(remaining, dv01)
-        if fly is not None:
-            hits.append(fly)
-            used = {id(leg) for leg in fly.legs}
-            remaining = [leg for leg in remaining if id(leg) not in used]
-            continue
+        hit = try_match_fly(remaining, dv01, same_start=same_start) or try_match_spread(
+            remaining, dv01, same_start=same_start
+        )
+        if hit is None:
+            break
+        hits.append(hit)
+        used = {id(leg) for leg in hit.legs}
+        remaining = [leg for leg in remaining if id(leg) not in used]
 
-        spread = try_match_spread(remaining, dv01)
-        if spread is not None:
-            hits.append(spread)
-            used = {id(leg) for leg in spread.legs}
-            remaining = [leg for leg in remaining if id(leg) not in used]
-            continue
-
-        break
-
-    hits.extend(match_outrights(remaining + leftovers))
+    hits.extend(match_outrights(remaining + leftovers, dv01))
     return hits
 
 
@@ -71,14 +70,14 @@ def match_cluster(
 ) -> list[StructureHit]:
     """Identify structures within one timestamp cluster (richest first).
 
-    Legs are first partitioned by SDR package_key. Groups larger than
+    Legs are partitioned by SDR package_key. Groups larger than
     max_package_match_legs emit as outrights only (compression/book dumps).
-    Only benchmark tenors participate in fly/spread matching.
     """
     hits: list[StructureHit] = []
     for group in _partition_by_package(legs):
+        linked = group[0].package_key is not None
         if len(group) > max_package_match_legs:
-            hits.extend(match_outrights(group))
+            hits.extend(match_outrights(group, dv01))
         else:
-            hits.extend(_match_small_cluster(group, dv01))
+            hits.extend(_match_small_cluster(group, dv01, linked=linked))
     return hits
