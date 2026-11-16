@@ -11,6 +11,8 @@ from flow_radar.models import Confidence, StructureType, SwapLeg
 from conftest import make_leg
 
 
+PER_MM = {"2y": 190.0, "5y": 450.0, "7y": 610.0, "10y": 850.0, "20y": 1400.0, "30y": 1700.0}
+
 TS = datetime(2026, 7, 21, 14, 30, 0, tzinfo=timezone.utc)
 
 
@@ -28,20 +30,13 @@ def leg(
         tenor_label=tenor_label,
         notional_mm=notional_mm,
         rate=rate,
+        dv01=notional_mm * PER_MM[tenor_label],
     )
 
 
 @pytest.fixture
 def dv01() -> StaticTenorDv01:
-    return StaticTenorDv01(
-        {
-            "2y": 1.90,
-            "5y": 4.50,
-            "10y": 8.50,
-            "30y": 17.00,
-        },
-        tolerance=0.15,
-    )
+    return StaticTenorDv01({2: 190, 5: 450, 7: 610, 10: 850, 20: 1400, 30: 1700}, tolerance=0.15)
 
 
 def test_outright_label(dv01: StaticTenorDv01) -> None:

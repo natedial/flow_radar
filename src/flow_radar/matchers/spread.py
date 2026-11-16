@@ -8,10 +8,7 @@ from flow_radar.models import Confidence, StructureHit, StructureType, SwapLeg
 
 
 def _abs_dv01(leg: SwapLeg, dv01: Dv01Provider) -> float | None:
-    try:
-        return abs(dv01.signed_dv01(leg.tenor_label, leg.notional_mm, 1))
-    except KeyError:
-        return None
+    return abs(leg.dv01) if leg.dv01 else None
 
 
 def _confidence(error: float, tolerance: float) -> Confidence:

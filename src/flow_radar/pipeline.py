@@ -37,8 +37,8 @@ def identify_structures(
     cache_dir: Path | None = None,
 ) -> IdentifyResult:
     df = fetch_rates_frame(day, cache_dir=cache_dir)
-    normalize = normalize_frame(resolve_lifecycle(df).trades)
     dv01 = StaticTenorDv01.from_yaml(dv01_path or default_dv01_path())
+    normalize = normalize_frame(resolve_lifecycle(df).trades, dv01=dv01)
     hits: list[StructureHit] = []
     active = [leg for leg in normalize.legs if leg.status == "active"]
     for cluster in cluster_by_timestamp(active):

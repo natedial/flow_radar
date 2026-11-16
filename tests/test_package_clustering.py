@@ -9,6 +9,8 @@ from flow_radar.models import StructureType, SwapLeg
 from conftest import make_leg
 
 
+PER_MM = {"2y": 190.0, "5y": 450.0, "7y": 610.0, "10y": 850.0, "20y": 1400.0, "30y": 1700.0}
+
 TS = datetime(2026, 7, 22, 20, 13, 59, tzinfo=timezone.utc)
 
 
@@ -27,15 +29,13 @@ def _leg(
         tenor_label=tenor_label,
         notional_mm=notional_mm,
         rate=rate,
+        dv01=notional_mm * PER_MM[tenor_label],
         package_key=package_key,
     )
 
 
 def test_large_package_dump_emits_outrights_only() -> None:
-    dv01 = StaticTenorDv01(
-        {"2y": 1.9, "5y": 4.5, "7y": 6.1, "10y": 8.5, "20y": 14.0, "30y": 17.0},
-        tolerance=0.15,
-    )
+    dv01 = StaticTenorDv01({2: 190, 5: 450, 7: 610, 10: 850, 20: 1400, 30: 1700}, tolerance=0.15)
     # Many DV01-plausible legs in one package key → must not invent flies/spreads
     legs = []
     for i in range(20):
@@ -48,10 +48,7 @@ def test_large_package_dump_emits_outrights_only() -> None:
 
 
 def test_small_package_still_matches_fly() -> None:
-    dv01 = StaticTenorDv01(
-        {"5y": 4.5, "10y": 8.5, "30y": 17.0},
-        tolerance=0.15,
-    )
+    dv01 = StaticTenorDv01({2: 190, 5: 450, 7: 610, 10: 850, 20: 1400, 30: 1700}, tolerance=0.15)
     n5 = 56.0
     n30 = n5 * 4.5 / 17.0
     n10 = 2.0 * (n5 * 4.5) / 8.5
@@ -68,7 +65,7 @@ def test_small_package_still_matches_fly() -> None:
 
 
 def test_separate_package_keys_do_not_cross_match() -> None:
-    dv01 = StaticTenorDv01({"2y": 1.9, "10y": 8.5}, tolerance=0.15)
+    dv01 = StaticTenorDv01({2: 190, 5: 450, 7: 610, 10: 850, 20: 1400, 30: 1700}, tolerance=0.15)
     n2 = 250.0
     n10 = n2 * 1.9 / 8.5
     hits = match_cluster(

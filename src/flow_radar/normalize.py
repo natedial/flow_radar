@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from flow_radar.dv01.base import Dv01Provider
 from flow_radar.models import SwapLeg
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -279,15 +280,17 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
     return leg, None
 
 
-def normalize_frame(trades: pd.DataFrame, *, dv01=None) -> NormalizeResult:
+def normalize_frame(trades: pd.DataFrame, *, dv01: Dv01Provider | None = None) -> NormalizeResult:
     legs: list[SwapLeg] = []
     rejects: Counter[str] = Counter()
     for _, row in trades.iterrows():
         leg, reason = row_to_leg(row)
         if leg is None:
             rejects[reason or "unknown"] += 1
-        else:
-            legs.append(leg)
+            continue
+        if dv01 is not None:
+            leg = replace(leg, dv01=dv01.leg_dv01(leg.notional, leg.tenor_years, leg.forward_start_years))
+        legs.append(leg)
     return NormalizeResult(legs=legs, rejects=dict(rejects), rows_seen=len(trades))
 
 
