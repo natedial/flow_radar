@@ -35,7 +35,7 @@ NOTATION_MONETARY = 1
 NOTATION_DECIMAL = 3
 NOTATION_BP = 4
 
-__all__ = ["LEVEL_CONVENTION", "LevelResult", "LevelSource", "source_level"]
+__all__ = ["LEVEL_CONVENTION", "LevelResult", "LevelSource", "package_candidate_bp", "source_level"]
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,8 @@ def _raw_package_value(legs: Sequence[SwapLeg]) -> Optional[float]:
     return None
 
 
-def _candidate_bp(legs: Sequence[SwapLeg]) -> tuple[Optional[float], Optional[LevelSource]]:
+def package_candidate_bp(legs: Sequence[SwapLeg]) -> tuple[Optional[float], Optional[LevelSource]]:
+    """The package field as a level in bp, if usable (same on every leg, known notation, in band)."""
     price = _shared([leg.package_price for leg in legs])
     price_notation = _shared([leg.package_price_notation for leg in legs])
     if price is not None and price_notation == NOTATION_DECIMAL:
@@ -105,7 +106,7 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
         return LevelResult(None, LevelSource.UNRECOVERED, raw, None)
 
     leg_level = _leg_level_bp(structure_type, rates)  # type: ignore[arg-type]
-    candidate, source = _candidate_bp(legs)
+    candidate, source = package_candidate_bp(legs)
     if candidate is None:
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, None)
 
