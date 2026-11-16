@@ -19,6 +19,16 @@ class Confidence(str, Enum):
     LOW = "low"
 
 
+class LevelSource(str, Enum):
+    PACKAGE_PRICE = "package_price"
+    PACKAGE_SPREAD = "package_spread"
+    LEG_RATES = "leg_rates"
+    FIXED_RATE = "fixed_rate"
+    UNRECOVERED_UPFRONT = "unrecovered_upfront"
+    UNRECOVERED_SIGN = "unrecovered_sign"
+    UNRECOVERED = "unrecovered"
+
+
 @dataclass(frozen=True)
 class SwapLeg:
     """One USD SOFR swap as currently reported, with enough detail to re-price it.
