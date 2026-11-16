@@ -1,6 +1,8 @@
 # Flow Radar
 
-Identify USD SOFR IRS trade structures from DTCC SDR public dissemination prints.
+An accurate, re-priceable daily record of USD SOFR swap flow from DTCC SDR public dissemination prints.
+
+It turns individual prints into structures (outrights, spreads, flies) with a traded level, a DV01, precise timestamps, a stable identity, and per-leg detail, and stores them as date-partitioned Parquet. Other services read the store to infer side against the then-mid, roll risk up by sector, and spot patterns.
 
 ## Quick start
 
@@ -9,77 +11,93 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-# One day (DTCC EOD cumulative rates file)
-flow-radar run --date 2026-07-21 -o out.csv --report
+# Rebuild the store for the window ending at one DTCC file date
+flow-radar run --date 2026-07-22 --report
 
-# Latest weekday EOD
-flow-radar run --latest -o out.parquet --report
+# Latest published file
+flow-radar run --latest --report
 
-# Custom DV01 table / cache / report file
-flow-radar run --date 2026-07-21 -o out.csv \
-  --dv01 config/dv01_static.yaml \
+# Options
+flow-radar run --date 2026-07-22 \
+  --store data \                    # store root (default data/)
+  --lookback 5 \                    # weekdays of files to load and rewrite (default 5)
+  --dv01 config/dv01_static.yaml \  # DV01 table and meaningful cutoff
   --cache-dir ~/.cache/flow_radar/dtcc \
-  --report --report-file report.txt
+  -o out.csv                        # also export this date's structures (.csv or .parquet)
 ```
-
-## Labels
-
-| Type | Example | Size convention |
-|------|---------|-----------------|
-| Outright | `10y SFR 250mm 4.07` | trade notional |
-| Spread | `2s10s 250mm -12` | front / short leg |
-| Fly | `5y10y30y Fly 300mm -14` | shorter-tenor wing (true risk) |
-
-Outright trailing number = fixed rate (%). Spread/fly = package level (bp). Level is omitted when SDR fields cannot recover it.
-
-## Filtering (v1)
-
-Kept:
-- Event type TRAD (new trade)
-- USD notional
-- Vanilla SOFR underliers only: `USD-SOFR`, `USD-SOFR-COMPOUND`, `USD-SOFR-OIS Compound`
-- Fixed rate present and in a sane percent band after DTCC decimal→percent conversion
-
-Dropped (counted in `--report`):
-- Basis (`… vs USD-SOFR…`), CME Term, ICE Swap Rate, averages
-- Missing / out-of-range fixed rates, non-USD, non-TRAD
-- **Seasoned / backdated** prints whose effective date is more than 14 calendar days before the event (spot T+2 and forward starts are kept)
-
-Package matching uses **benchmark tenors only** (1y–30y grid); odd tenors still emit as outrights.
-
-Legs sharing an SDR `Package indicator` + `Package transaction price` are matched together. Groups larger than 8 legs (compression / book dumps) emit as outrights only so combinatorial matching cannot invent fake flies.
 
 ## How it works
 
-1. Download DTCC `CFTC_CUMULATIVE_RATES_YYYY_MM_DD.zip` (cached locally)
-2. Normalize + filter USD SOFR vanillas
-3. Cluster legs with the **exact** event timestamp
-4. Match **fly → spread → outright** using static tenor DV01 ratios (±15% by default)
-5. Emit CSV/Parquet; optional QA report
+1. **Load a window.** Download (or read from cache) DTCC `CFTC_CUMULATIVE_RATES_YYYY_MM_DD.zip` for the `--lookback` weekdays ending at the file date. A missing earlier file is skipped and reported; a missing target file is an error. Any later file already in the cache is also read, so a re-run never loses a later amendment. Every column, including the 19-digit identifiers, is read as text.
+2. **Resolve lifecycle.** Reports are chained by `Original Dissemination Identifier`. A correction or amendment replaces the trade's terms (filling any field it omits from the earlier report); an error report cancels the trade; a termination, novation, exercise or clearing event is noted on the trade but never erases it or counts as flow. Lifecycle reports on trades outside the window are dropped and counted.
+3. **Normalize.** Keep USD vanilla SOFR fixed/float swaps with a fixed rate in a sane band. Record exact dates, forward start, upfronts, package fields, capped-notional flags, cleared/block/platform.
+4. **Match.** Within an exact event timestamp, legs sharing an SDR package are matched fly → spread → outright by DV01 ratio (±15%). Inside a package any tenor may pair; outside one, only benchmark tenors with the same start date. Groups over 8 legs (compression dumps) stay outrights.
+5. **Source the level** (see below) and DV01.
+6. **Write the store.** Every New York execution date in the window is rewritten atomically, empty days included. A validation report is printed with `--report` and always saved.
 
-Public SDR rows often lack pay/receive. Package detection therefore keys off DV01 **magnitudes** (and tenor geometry); when direction is present, opposite-sign patterns are preferred.
+## The store
 
-## Tuning DV01
-
-Edit [`config/dv01_static.yaml`](config/dv01_static.yaml):
-
-```yaml
-tolerance: 0.15
-dv01_per_mm:
-  "2y": 1.90
-  "5y": 4.50
-  "10y": 8.50
-  "30y": 17.00
+```
+data/legs/date=YYYY-MM-DD/part.parquet
+data/structures/date=YYYY-MM-DD/part.parquet
+data/reports/file_date=YYYY-MM-DD.txt
 ```
 
-Values are approximate DV01 per 1mm notional. Tune to your desk; a curve-based `Dv01Provider` can replace the static table later without changing matchers.
+The partition date is the execution date in New York. Re-running gives the same result from the same cached files.
+
+**`legs`**: one row per trade. `leg_key` (first report's dissemination id), `dissemination_id`, `original_dissemination_id`, `status` (`active`/`cancelled`), `action_type`, `event_type`, `execution_ts`, `event_ts` (first report), `source_file_date`, `terminated_ts`, `termination_event`, `effective_date`, `expiration_date`, `tenor_years`, `tenor_label`, `forward_start_years`, `notional` (USD, as first traded), `current_notional`, `notional_capped`, `fixed_rate_pct`, `upfront_amount`, `upfront_type`, `dv01` (USD/bp), `package_indicator`, `package_price`, `package_price_notation`, `package_spread`, `package_spread_notation`, `cleared`, `block`, `platform`, `underlier`, `structure_key`.
+
+**`structures`**: one row per structure. `structure_key` (hash of sorted leg keys), `execution_ts`, `event_ts`, `structure_type`, `label`, `tenors`, `size_mm`, `dv01`, `meaningful`, `level`, `level_source`, `level_convention`, `raw_package_value`, `confidence`, `n_legs`, `leg_keys`, `status`.
+
+Use `execution_ts` to cross-reference against a mid; `event_ts` is when the trade was first published.
+
+## Labels and levels
+
+| Type | Example | Size and DV01 |
+|------|---------|---------------|
+| Outright | `10y SFR 250mm 4.07`, `1y5y SFR 100mm 4.10` | trade notional |
+| Spread | `2s10s 250mm 20`, `3s5s fwd 2m 50mm` | short leg |
+| Fly | `5y10y30y Fly 56mm -4.3` | shorter wing |
+
+**Convention** (`level_convention`): spread = long-tenor rate − short-tenor rate; fly = 2 × belly − wings; both in bp. Outright level is the fixed rate in percent. Forward starts appear as a prefix (`1y5y`) or ` fwd 2m`.
+
+**`level_source`**:
+
+| Source | Meaning |
+|---|---|
+| `package_price` / `package_spread` | magnitude from the SDR package field, sign from the leg rates; used only when it agrees with the leg rates within 0.5bp |
+| `leg_rates` | computed from leg fixed rates (no usable package field, or the package field disagreed) |
+| `fixed_rate` | outright fixed rate |
+| `unrecovered_upfront` | a leg carries an upfront payment or the package price is a cash amount; no level (the coupon and cash amount are in `legs`) |
+| `unrecovered_sign` | package and legs agree on size but the level is too close to zero to sign |
+| `unrecovered` | a leg has no fixed rate |
+
+The package's own signed value is kept in `raw_package_value`. Package notation codes follow the CFTC Parts 43/45 Technical Specification v3.3: `1` monetary amount, `3` decimal, `4` basis points.
+
+## DV01 and the meaningful flag
+
+[`config/dv01_static.yaml`](config/dv01_static.yaml) holds DV01 in USD per bp per 1mm notional by maturity, interpolated linearly for any maturity. A forward start uses DV01(start + tenor) − DV01(start). `meaningful` is true when a structure's DV01 is at least `meaningful_cutoff_usd` (a placeholder of $50,000/bp).
+
+## What this tool does not do
+
+- Infer paid or received. The public file carries no side.
+- Classify sectors, principal components or pressure, or roll risk up.
+- Convert upfront trades to a par-equivalent rate. The coupon and cash amount are stored for a downstream service to convert.
+- Count unwinds as flow.
+
+## Known approximations
+
+- DV01 is a static table, not curve-built.
+- Capped notionals (a trailing `+`) are stored at the cap with `notional_capped = true`; treat their size and DV01 as floors.
+- Seasoned trades (effective before execution) are measured by remaining maturity from the execution date.
+- Package spreads often disagree with leg rates: some are reported in percent rather than decimal, and some measure a different spread (likely swap-spread packages whose Treasury legs are not in this file). Disagreeing package fields are not used and show in the report.
 
 ## Tests
 
 ```bash
-pytest -v
+pytest -q
 ```
 
 ## Design
 
-See [docs/superpowers/specs/2026-07-22-sdr-structure-id-design.md](docs/superpowers/specs/2026-07-22-sdr-structure-id-design.md).
+[Retool design](docs/superpowers/specs/2026-11-12-flow-record-retool-design.md) (current); [v1 design](docs/superpowers/specs/2026-07-22-sdr-structure-id-design.md) (superseded in part).

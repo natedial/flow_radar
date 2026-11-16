@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
 from typing import IO
 
@@ -24,15 +24,6 @@ def cumulative_rates_url(day: date) -> str:
 
 def default_cache_dir() -> Path:
     return Path.home() / ".cache" / "flow_radar" / "dtcc"
-
-
-def resolve_latest_business_day(today: date | None = None) -> date:
-    """Prefer prior weekday for --latest (EOD files land after the session)."""
-    day = today or datetime.now(timezone.utc).date()
-    candidate = day - timedelta(days=1)
-    while candidate.weekday() >= 5:
-        candidate -= timedelta(days=1)
-    return candidate
 
 
 def business_days_ending(day: date, n: int) -> list[date]:

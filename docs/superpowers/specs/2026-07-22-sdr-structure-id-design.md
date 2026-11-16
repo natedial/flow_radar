@@ -1,7 +1,7 @@
 # SDR Flow Structure Identification — Design
 
 **Date:** 2026-07-22  
-**Status:** Approved
+**Status:** Approved — superseded in part by `2026-11-12-flow-record-retool-design.md`
 
 ## Problem
 
