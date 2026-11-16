@@ -38,16 +38,6 @@ def try_match_fly(
         ordered = tuple(sorted(trio, key=lambda x: x.tenor_years))
         w1, belly, w3 = ordered
 
-        signs_ok = (
-            w1.pay_fixed_sign == w3.pay_fixed_sign
-            and w1.pay_fixed_sign != belly.pay_fixed_sign
-        )
-        all_same_sign = (
-            w1.pay_fixed_sign == belly.pay_fixed_sign == w3.pay_fixed_sign
-        )
-        if not signs_ok and not all_same_sign:
-            continue
-
         d1, d2, d3 = _abs_dv01(w1, dv01), _abs_dv01(belly, dv01), _abs_dv01(w3, dv01)
         if d1 is None or d2 is None or d3 is None:
             continue
@@ -58,7 +48,7 @@ def try_match_fly(
 
         error = dv01.ratio_error(actual, target)
         size_mm = w1.notional_mm
-        rates = [w1.fixed_rate, belly.fixed_rate, w3.fixed_rate]
+        rates = [w1.fixed_rate_pct, belly.fixed_rate_pct, w3.fixed_rate_pct]
         level: float | None
         if any(r is None for r in rates):
             level = None
@@ -74,7 +64,7 @@ def try_match_fly(
             level=level,
             confidence=_confidence(error, dv01.tolerance),
             legs=ordered,
-            timestamp=w1.timestamp,
+            timestamp=w1.event_ts,
         )
         if error < best_error:
             best_error = error

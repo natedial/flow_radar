@@ -38,11 +38,6 @@ def try_match_spread(
         ordered = tuple(sorted(pair, key=lambda x: x.tenor_years))
         short, long = ordered
 
-        opposite = short.pay_fixed_sign != long.pay_fixed_sign
-        same = short.pay_fixed_sign == long.pay_fixed_sign
-        if not opposite and not same:
-            continue
-
         d_short, d_long = _abs_dv01(short, dv01), _abs_dv01(long, dv01)
         if d_short is None or d_long is None:
             continue
@@ -54,10 +49,10 @@ def try_match_spread(
         error = dv01.ratio_error(actual, target)
         size_mm = short.notional_mm
         level: float | None
-        if short.fixed_rate is None or long.fixed_rate is None:
+        if short.fixed_rate_pct is None or long.fixed_rate_pct is None:
             level = None
         else:
-            level = (short.fixed_rate - long.fixed_rate) * 100
+            level = (short.fixed_rate_pct - long.fixed_rate_pct) * 100
 
         hit = StructureHit(
             structure_type=StructureType.SPREAD,
@@ -67,7 +62,7 @@ def try_match_spread(
             level=level,
             confidence=_confidence(error, dv01.tolerance),
             legs=ordered,
-            timestamp=short.timestamp,
+            timestamp=short.event_ts,
         )
         if error < best_error:
             best_error = error

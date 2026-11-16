@@ -32,9 +32,9 @@ def format_size_mm(size_mm: float) -> str:
 def outright_label(leg: SwapLeg) -> str:
     size = format_size_mm(leg.notional_mm)
     base = f"{leg.tenor_label} SFR {size}mm"
-    if leg.fixed_rate is None:
+    if leg.fixed_rate_pct is None:
         return base
-    return f"{base} {format_rate(leg.fixed_rate)}"
+    return f"{base} {format_rate(leg.fixed_rate_pct)}"
 
 
 def spread_label(

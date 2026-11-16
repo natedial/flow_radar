@@ -8,6 +8,8 @@ from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.matchers.registry import match_cluster
 from flow_radar.models import Confidence, StructureType, SwapLeg
 
+from conftest import make_leg
+
 
 TS = datetime(2026, 7, 21, 14, 30, 0, tzinfo=timezone.utc)
 
@@ -18,16 +20,14 @@ def leg(
     tenor_years: float,
     notional_mm: float,
     rate: float,
-    pay_fixed_sign: int,
 ) -> SwapLeg:
-    return SwapLeg(
-        leg_id=leg_id,
-        timestamp=TS,
+    return make_leg(
+        leg_key=leg_id,
+        event_ts=TS,
         tenor_years=tenor_years,
         tenor_label=tenor_label,
         notional_mm=notional_mm,
-        fixed_rate=rate,
-        pay_fixed_sign=pay_fixed_sign,
+        rate=rate,
     )
 
 
@@ -46,7 +46,7 @@ def dv01() -> StaticTenorDv01:
 
 def test_outright_label(dv01: StaticTenorDv01) -> None:
     hits = match_cluster(
-        [leg("a", "10y", 10, 250, 4.07, 1)],
+        [leg("a", "10y", 10, 250, 4.07)],
         dv01,
     )
     assert len(hits) == 1
@@ -62,8 +62,8 @@ def test_spread_2s10s(dv01: StaticTenorDv01) -> None:
     n10 = n2 * 1.90 / 8.50
     hits = match_cluster(
         [
-            leg("a", "2y", 2, n2, 3.80, 1),
-            leg("b", "10y", 10, n10, 4.00, -1),
+            leg("a", "2y", 2, n2, 3.80),
+            leg("b", "10y", 10, n10, 4.00),
         ],
         dv01,
     )
@@ -83,9 +83,9 @@ def test_fly_5y10y30y_wing_size(dv01: StaticTenorDv01) -> None:
     n10 = 2.0 * (n5 * 4.50) / 8.50
     hits = match_cluster(
         [
-            leg("a", "5y", 5, n5, 3.90, 1),
-            leg("b", "10y", 10, n10, 4.00, -1),
-            leg("c", "30y", 30, n30, 4.10, 1),
+            leg("a", "5y", 5, n5, 3.90),
+            leg("b", "10y", 10, n10, 4.00),
+            leg("c", "30y", 30, n30, 4.10),
         ],
         dv01,
     )
@@ -105,10 +105,10 @@ def test_fly_leftover_outright(dv01: StaticTenorDv01) -> None:
     n10 = 2.0 * (n5 * 4.50) / 8.50
     hits = match_cluster(
         [
-            leg("a", "5y", 5, n5, 3.90, 1),
-            leg("b", "10y", 10, n10, 4.00, -1),
-            leg("c", "30y", 30, n30, 4.10, 1),
-            leg("d", "2y", 2, 100, 3.70, 1),
+            leg("a", "5y", 5, n5, 3.90),
+            leg("b", "10y", 10, n10, 4.00),
+            leg("c", "30y", 30, n30, 4.10),
+            leg("d", "2y", 2, 100, 3.70),
         ],
         dv01,
     )
@@ -123,8 +123,8 @@ def test_fly_leftover_outright(dv01: StaticTenorDv01) -> None:
 def test_non_dv01_neutral_not_forced_as_spread(dv01: StaticTenorDv01) -> None:
     hits = match_cluster(
         [
-            leg("a", "2y", 2, 250, 3.80, 1),
-            leg("b", "10y", 10, 250, 4.00, -1),  # far from DV01 neutral
+            leg("a", "2y", 2, 250, 3.80),
+            leg("b", "10y", 10, 250, 4.00),  # far from DV01 neutral
         ],
         dv01,
     )
@@ -137,8 +137,8 @@ def test_confidence_high_when_tight(dv01: StaticTenorDv01) -> None:
     n10 = n2 * 1.90 / 8.50
     hits = match_cluster(
         [
-            leg("a", "2y", 2, n2, 3.80, 1),
-            leg("b", "10y", 10, n10, 4.00, -1),
+            leg("a", "2y", 2, n2, 3.80),
+            leg("b", "10y", 10, n10, 4.00),
         ],
         dv01,
     )

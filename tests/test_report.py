@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from flow_radar.models import Confidence, StructureHit, StructureType, SwapLeg
 from flow_radar.report import build_report, format_report
 
+from conftest import make_leg
+
 
 def _hit(structure_type: StructureType, label: str, level: float | None = 0.0) -> StructureHit:
     ts = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
-    leg = SwapLeg("a", ts, 10, "10y", 100, 4.0, 1)
+    leg = make_leg(leg_key="a", event_ts=ts, notional_mm=100, rate=4.0)
     return StructureHit(
         structure_type=structure_type,
         label=label,

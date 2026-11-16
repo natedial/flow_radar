@@ -1,164 +1,185 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import dataclasses
+from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
 
 from flow_radar.cluster import cluster_by_timestamp
+from flow_radar.lifecycle import resolve_lifecycle
 from flow_radar.models import SwapLeg
 from flow_radar.normalize import normalize_frame
 
+from conftest import make_leg
 
-def _base_row(**overrides):
+
+def _row(**kw) -> dict:
     row = {
-        "Event timestamp": "2026-07-21T14:30:00Z",
         "Dissemination Identifier": "1",
+        "Original Dissemination Identifier": None,
+        "Action type": "NEWT",
         "Event type": "TRAD",
-        "Notional amount-Leg 1": 250_000_000,
+        "Event timestamp": kw.pop("event", "2026-07-22T20:00:47Z"),
+        "Execution Timestamp": kw.pop("execution", "2026-07-22T20:00:47Z"),
+        "Notional amount-Leg 1": kw.pop("notional", "50,000,000"),
         "Notional currency-Leg 1": "USD",
-        "Fixed rate-Leg 1": 0.0407,
-        "Effective Date": "2026-07-23",
-        "Expiration Date": "2036-07-23",
+        "Fixed rate-Leg 1": kw.pop("rate", "0.0407"),
+        "Effective Date": kw.pop("eff", "2026-07-24"),
+        "Expiration Date": kw.pop("exp", "2036-07-24"),
         "UPI Underlier Name": "USD-SOFR-OIS Compound",
-        "Direction": "PAYER",
+        "Package indicator": kw.pop("pkg", "FALSE"),
+        "Package transaction price": kw.pop("pkg_price", None),
+        "Package transaction price notation": kw.pop("pkg_price_notation", None),
+        "Package transaction spread": kw.pop("pkg_spread", None),
+        "Package transaction spread notation": kw.pop("pkg_spread_notation", None),
+        "Other payment type": kw.pop("other_type", None),
+        "Other payment amount": kw.pop("other_amount", None),
+        "Cleared": "I",
+        "Block trade election indicator": "FALSE",
+        "Platform identifier": "TWSF",
+        "source_file_date": date(2026, 7, 22),
     }
-    row.update(overrides)
+    row.update(kw)
     return row
 
 
-def test_normalize_keeps_usd_sofr_trad() -> None:
-    df = pd.DataFrame(
-        [
-            _base_row(),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "2",
-                    "Notional currency-Leg 1": "EUR",
-                    "UPI Underlier Name": "EUR-EuroSTR-OIS Compound",
-                    "Fixed rate-Leg 1": 0.03,
-                    "Expiration Date": "2031-07-23",
-                }
-            ),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "3",
-                    "Event type": "TERM",
-                    "Event timestamp": "2026-07-21T15:00:00Z",
-                }
-            ),
-        ]
+def _normalize(*rows: dict):
+    df = pd.DataFrame(list(rows)).astype(object)
+    df = df.where(df.notna(), pd.NA)
+    return normalize_frame(resolve_lifecycle(df).trades)
+
+
+def one_leg(**kw) -> SwapLeg:
+    result = _normalize(_row(**kw))
+    assert len(result.legs) == 1, result.rejects
+    return result.legs[0]
+
+
+def test_basic_leg_fields() -> None:
+    leg = one_leg()
+    assert leg.leg_key == "1"
+    assert leg.tenor_label == "10y" and leg.tenor_years == 10.0
+    assert leg.notional == 50_000_000 and leg.notional_mm == 50
+    assert leg.fixed_rate_pct == pytest.approx(4.07)
+    assert leg.execution_ts == datetime(2026, 7, 22, 20, 0, 47, tzinfo=timezone.utc)
+    assert leg.effective_date == date(2026, 7, 24)
+    assert leg.platform == "TWSF" and leg.cleared == "I" and leg.block is False
+    assert leg.source_file_date == date(2026, 7, 22)
+
+
+def test_capped_notional_flagged() -> None:
+    leg = one_leg(notional="250,000,000+")
+    assert leg.notional == 250_000_000
+    assert leg.notional_capped is True
+
+
+def test_package_fields_parsed() -> None:
+    leg = one_leg(pkg="TRUE", pkg_price="277,050.15", pkg_price_notation="1.0")
+    assert leg.package_indicator is True
+    assert leg.package_price == 277050.15
+    assert leg.package_price_notation == 1
+    assert leg.has_upfront
+    assert one_leg(pkg="TRUE", pkg_price="-0.0004336", pkg_price_notation=None).package_price_notation is None
+    assert one_leg(pkg="TRUE", pkg_price="12", pkg_price_notation="abc").package_price_notation is None
+    spread = one_leg(pkg="TRUE", pkg_spread="-0.00014375", pkg_spread_notation="3")
+    assert spread.package_spread == -0.00014375 and spread.package_spread_notation == 3
+    assert not spread.has_upfront
+
+
+def test_upfront_parsed() -> None:
+    leg = one_leg(other_type="UFRO", other_amount="1247320.00000")
+    assert leg.upfront_type == "UFRO"
+    assert leg.upfront_amount == 1247320.0
+    assert leg.has_upfront
+    assert one_leg(other_type="UFRO;UFRO", other_amount="100;250.5").upfront_amount == 350.5
+
+
+@pytest.mark.parametrize(
+    "eff,exp,label",
+    [
+        ("2026-07-24", "2036-07-24", "10y"),
+        ("2026-07-24", "2035-11-10", "9.3y"),
+        ("2026-07-24", "2032-07-24", "6y"),
+        ("2026-07-24", "2027-01-24", "6m"),
+        ("2026-07-24", "2028-01-24", "18m"),
+    ],
+)
+def test_tenor_labels(eff: str, exp: str, label: str) -> None:
+    assert one_leg(eff=eff, exp=exp).tenor_label == label
+
+
+def test_forward_start() -> None:
+    fwd = one_leg(execution="2026-07-22T20:07:36Z", eff="2026-09-16", exp="2029-09-16")
+    assert fwd.forward_start_years == pytest.approx(56 / 365.25)
+    assert fwd.tenor_label == "3y"
+    spot = one_leg(execution="2026-07-22T20:00:47Z", eff="2026-07-24", exp="2031-07-24")
+    assert spot.forward_start_years == 0.0
+
+
+def test_seasoned_trade_measured_from_execution() -> None:
+    # effective five months before execution: remaining maturity, not the original tenor
+    leg = one_leg(eff="2026-02-24", exp="2036-02-24")
+    assert leg.forward_start_years == 0.0
+    assert leg.tenor_years == pytest.approx((date(2036, 2, 24) - date(2026, 7, 22)).days / 365.25)
+    assert leg.tenor_label == "9.6y"
+
+
+def test_execution_date_is_new_york() -> None:
+    # 01:30 UTC on the 23rd is the evening of the 22nd in New York
+    leg = one_leg(execution="2026-07-23T01:30:00Z", event="2026-07-23T01:30:00Z", eff="2026-07-30", exp="2031-07-30")
+    assert leg.forward_start_years == pytest.approx(8 / 365.25)
+
+
+def test_amended_leg_keeps_first_times_and_both_notionals() -> None:
+    first = _row(**{"Dissemination Identifier": "A"})
+    amend = _row(
+        **{"Dissemination Identifier": "B", "Original Dissemination Identifier": "A", "Action type": "MODI"},
+        event="2026-07-22T21:00:00Z",
+        notional="40,000,000",
     )
-    result = normalize_frame(df)
+    result = _normalize(first, amend)
     assert len(result.legs) == 1
-    assert result.legs[0].tenor_label == "10y"
-    assert result.legs[0].notional_mm == 250
-    assert result.legs[0].fixed_rate == pytest.approx(4.07)
-    assert result.legs[0].pay_fixed_sign == 1
-    assert result.rejects["not_usd"] == 1
-    assert result.rejects["not_trad"] == 1
+    leg = result.legs[0]
+    assert leg.leg_key == "A" and leg.dissemination_id == "B" and leg.original_dissemination_id == "A"
+    assert leg.notional == 50_000_000 and leg.current_notional == 40_000_000
+    assert leg.event_ts == datetime(2026, 7, 22, 20, 0, 47, tzinfo=timezone.utc)
 
 
-def test_normalize_rejects_basis_and_term_sofr() -> None:
-    df = pd.DataFrame(
-        [
-            _base_row(**{"Dissemination Identifier": "a"}),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "b",
-                    "UPI Underlier Name": "EUR-EuroSTR-OIS Compound vs USD-SOFR-OIS Compound",
-                }
-            ),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "c",
-                    "UPI Underlier Name": "USD-SOFR CME Term",
-                }
-            ),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "d",
-                    "UPI Underlier Name": "USD-SOFR ICE Swap Rate",
-                }
-            ),
-        ]
+def test_rejects() -> None:
+    result = _normalize(
+        _row(**{"Dissemination Identifier": "1"}),
+        _row(**{"Dissemination Identifier": "2", "Notional currency-Leg 1": "EUR"}),
+        _row(**{"Dissemination Identifier": "3", "UPI Underlier Name": "USD-SOFR-COMPOUND vs USD-FEDFUNDS"}),
+        _row(**{"Dissemination Identifier": "4"}, rate=None),
+        _row(**{"Dissemination Identifier": "5"}, rate="0.5"),  # 50% -> out of range
     )
-    result = normalize_frame(df)
-    assert len(result.legs) == 1
-    assert result.rejects["not_vanilla_sofr"] == 3
+    assert [l.leg_key for l in result.legs] == ["1"]
+    assert result.rejects == {
+        "not_usd": 1,
+        "not_vanilla_sofr": 1,
+        "missing_fixed_rate": 1,
+        "rate_out_of_range": 1,
+    }
 
 
-def test_normalize_rejects_missing_or_wild_rates() -> None:
-    df = pd.DataFrame(
-        [
-            _base_row(**{"Dissemination Identifier": "ok"}),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "missing",
-                    "Fixed rate-Leg 1": None,
-                }
-            ),
-            _base_row(
-                **{
-                    "Dissemination Identifier": "wild",
-                    "Fixed rate-Leg 1": 0.50,  # 50% after scale — reject
-                }
-            ),
-        ]
+def test_fixture_filters(sdr_sample) -> None:
+    result = normalize_frame(resolve_lifecycle(sdr_sample).trades)
+    assert result.rejects.get("not_usd", 0) >= 1
+    assert all(leg.underlier.upper().startswith("USD-SOFR") for leg in result.legs)
+    keys = {leg.leg_key for leg in result.legs}
+    assert {"4344048546000000701", "4344048545000000601", "4344048547000000801"} <= keys
+
+
+def test_leg_has_no_direction_field() -> None:
+    names = [f.name for f in dataclasses.fields(SwapLeg)]
+    assert not any("pay" in n or "sign" in n for n in names)
+
+
+def test_cluster_by_event_timestamp() -> None:
+    t1 = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
+    t2 = datetime(2026, 7, 21, 14, 31, tzinfo=timezone.utc)
+    clusters = cluster_by_timestamp(
+        [make_leg(leg_key="a", event_ts=t1), make_leg(leg_key="b", event_ts=t2), make_leg(leg_key="c", event_ts=t1)]
     )
-    result = normalize_frame(df)
-    assert len(result.legs) == 1
-    assert result.rejects["missing_fixed_rate"] == 1
-    assert result.rejects["rate_out_of_range"] == 1
-
-
-def test_normalize_rejects_seasoned_keeps_forward() -> None:
-    df = pd.DataFrame(
-        [
-            # Spot-ish (T+2)
-            _base_row(**{"Dissemination Identifier": "spot"}),
-            # Forward start — keep
-            _base_row(
-                **{
-                    "Dissemination Identifier": "fwd",
-                    "Effective Date": "2027-01-15",
-                    "Expiration Date": "2037-01-15",
-                }
-            ),
-            # Seasoned (effective years before event) — drop
-            _base_row(
-                **{
-                    "Dissemination Identifier": "old",
-                    "Effective Date": "2021-10-22",
-                    "Expiration Date": "2026-10-27",
-                    "Fixed rate-Leg 1": 0.0128,
-                }
-            ),
-            # Slightly before event within 14d lag — keep
-            _base_row(
-                **{
-                    "Dissemination Identifier": "tplus",
-                    "Effective Date": "2026-07-10",
-                    "Expiration Date": "2036-07-10",
-                }
-            ),
-        ]
-    )
-    result = normalize_frame(df)
-    ids = {leg.leg_id for leg in result.legs}
-    assert ids == {"spot", "fwd", "tplus"}
-    assert result.rejects["seasoned"] == 1
-
-
-def test_cluster_by_exact_timestamp() -> None:
-    ts1 = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
-    ts2 = datetime(2026, 7, 21, 14, 31, tzinfo=timezone.utc)
-    legs = [
-        SwapLeg("a", ts1, 10, "10y", 100, 4.0, 1),
-        SwapLeg("b", ts1, 5, "5y", 100, 3.9, 1),
-        SwapLeg("c", ts2, 2, "2y", 50, 3.8, 1),
-    ]
-    clusters = cluster_by_timestamp(legs)
-    assert len(clusters) == 2
-    assert len(clusters[0]) == 2
-    assert len(clusters[1]) == 1
+    assert [[l.leg_key for l in c] for c in clusters] == [["a", "c"], ["b"]]

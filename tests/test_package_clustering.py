@@ -6,6 +6,8 @@ from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.matchers.registry import match_cluster
 from flow_radar.models import StructureType, SwapLeg
 
+from conftest import make_leg
+
 
 TS = datetime(2026, 7, 22, 20, 13, 59, tzinfo=timezone.utc)
 
@@ -18,14 +20,13 @@ def _leg(
     rate: float,
     package_key: str | None = None,
 ) -> SwapLeg:
-    return SwapLeg(
-        leg_id=leg_id,
-        timestamp=TS,
+    return make_leg(
+        leg_key=leg_id,
+        event_ts=TS,
         tenor_years=tenor_years,
         tenor_label=tenor_label,
         notional_mm=notional_mm,
-        fixed_rate=rate,
-        pay_fixed_sign=1,
+        rate=rate,
         package_key=package_key,
     )
 

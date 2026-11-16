@@ -1,42 +1,26 @@
+"""Lifecycle-resolved SDR rows -> SwapLeg, keeping USD SOFR vanilla swaps."""
+
 from __future__ import annotations
 
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from flow_radar.models import SwapLeg
 
-# DTCC / CFTC PPD column names vary slightly across vintages; accept aliases.
-_TIMESTAMP_COLS = [
-    "Dissemination Timestamp",
-    "Dissemination timestamp",
-    "Event timestamp",
-]
-_NOTIONAL_COLS = [
-    "Notional amount-Leg 1",
-    "Notional Amount 1",
-    "Notional amount 1",
-]
-_RATE_COLS = [
-    "Fixed rate-Leg 1",
-    "Fixed Rate 1",
-    "Fixed rate 1",
-]
-_EFFECTIVE_COLS = [
-    "Effective Date",
-    "Effective date",
-    "Effective Date 1",
-]
-_EXPIRATION_COLS = [
-    "Expiration Date",
-    "Expiration date",
-    "Expiration Date 1",
-]
+NEW_YORK = ZoneInfo("America/New_York")
+
+# DTCC / CFTC column names vary slightly across vintages; accept aliases.
+_NOTIONAL_COLS = ["Notional amount-Leg 1", "Notional Amount 1", "Notional amount 1"]
+_RATE_COLS = ["Fixed rate-Leg 1", "Fixed Rate 1", "Fixed rate 1"]
+_EFFECTIVE_COLS = ["Effective Date", "Effective date", "Effective Date 1"]
+_EXPIRATION_COLS = ["Expiration Date", "Expiration date", "Expiration Date 1"]
 _UNDERLIER_COLS = [
     "UPI Underlier Name",
     "Underlier ID-Leg 1",
@@ -44,47 +28,32 @@ _UNDERLIER_COLS = [
     "Underlying identification",
     "Product name",
 ]
-_EVENT_COLS = ["Event Type", "Event type", "Action type"]
-_CURRENCY_COLS = [
-    "Notional currency-Leg 1",
-    "Notional Currency 1",
-    "Notional currency 1",
-]
-_DISC_ID_COLS = ["Dissemination Identifier", "Dissemination ID", "DISSEMINATION_ID"]
+_CURRENCY_COLS = ["Notional currency-Leg 1", "Notional Currency 1", "Notional currency 1"]
 _PACKAGE_INDICATOR_COLS = ["Package indicator", "Package Indicator"]
-_PACKAGE_PRICE_COLS = [
-    "Package transaction price",
-    "Package Transaction Price",
-]
+_PACKAGE_PRICE_COLS = ["Package transaction price", "Package Transaction Price"]
+_PACKAGE_PRICE_NOTATION_COLS = ["Package transaction price notation"]
+_PACKAGE_SPREAD_COLS = ["Package transaction spread"]
+_PACKAGE_SPREAD_NOTATION_COLS = ["Package transaction spread notation"]
+_OTHER_TYPE_COLS = ["Other payment type"]
+_OTHER_AMOUNT_COLS = ["Other payment amount"]
+_CLEARED_COLS = ["Cleared"]
+_BLOCK_COLS = ["Block trade election indicator"]
+_PLATFORM_COLS = ["Platform identifier"]
 
-BENCHMARK_TENORS = {
-    "1y",
-    "2y",
-    "3y",
-    "4y",
-    "5y",
-    "7y",
-    "10y",
-    "12y",
-    "15y",
-    "20y",
-    "30y",
-}
+BENCHMARK_TENORS = {"1y", "2y", "3y", "4y", "5y", "7y", "10y", "12y", "15y", "20y", "30y"}
 
 # Plain USD SOFR fixed/float OIS — exclude basis ("vs"), term, averages, ISR.
-_VANILLA_SOFR_RE = re.compile(
-    r"^USD[- ]SOFR(?:[- ]OIS)?(?:[- ]COMPOUND)?$",
-    re.I,
-)
+_VANILLA_SOFR_RE = re.compile(r"^USD[- ]SOFR(?:[- ]OIS)?(?:[- ]COMPOUND)?$", re.I)
 _USD_RE = re.compile(r"^USD$|US DOLLAR", re.I)
 
-# After converting DTCC decimal → percent.
+# After converting DTCC decimal -> percent.
 _RATE_PCT_MIN = -5.0
 _RATE_PCT_MAX = 15.0
 
-# Drop seasoned/backdated prints whose effective is more than this many
-# calendar days before the event. Spot (T+2) and forward starts are kept.
-DEFAULT_MAX_SEASONED_DAYS = 14
+_YEAR_SNAP_DAYS = 21
+_SPOT_DAYS = 7
+_DAYS_PER_YEAR = 365.25
+_DAYS_PER_MONTH = _DAYS_PER_YEAR / 12
 
 
 @dataclass
@@ -100,13 +69,21 @@ class NormalizeResult:
 
 def _first(row: pd.Series, cols: list[str]) -> Any:
     for col in cols:
-        if col in row.index and pd.notna(row[col]) and str(row[col]).strip() != "":
-            return row[col]
+        if col in row.index:
+            val = row[col]
+            if val is not None and not (isinstance(val, float) and math.isnan(val)) and not pd.isna(val):
+                if str(val).strip() != "":
+                    return val
     return None
 
 
+def _text(row: pd.Series, cols: list[str]) -> Optional[str]:
+    val = _first(row, cols)
+    return None if val is None else str(val).strip()
+
+
 def _parse_timestamp(value: Any) -> Optional[datetime]:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if value is None:
         return None
     ts = pd.to_datetime(value, utc=True, errors="coerce")
     if pd.isna(ts):
@@ -114,106 +91,55 @@ def _parse_timestamp(value: Any) -> Optional[datetime]:
     return ts.to_pydatetime()
 
 
+def _parse_date(value: Any) -> Optional[date]:
+    if value is None:
+        return None
+    ts = pd.to_datetime(value, errors="coerce")
+    if pd.isna(ts):
+        return None
+    return ts.date()
+
+
 def _parse_float(value: Any) -> Optional[float]:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "")
+        return None if isinstance(value, float) and math.isnan(value) else float(value)
+    text = str(value).strip().replace(",", "").rstrip("+")
     if not text or text.upper() in {"NAN", "NA", "N/A", "NULL"}:
         return None
-    text = text.rstrip("+")
     try:
         return float(text)
     except ValueError:
         return None
 
 
-def _tenor_from_dates(effective: Any, expiration: Any) -> Optional[tuple[float, str, bool]]:
-    """Return (years, label, is_benchmark)."""
-    eff = pd.to_datetime(effective, errors="coerce")
-    exp = pd.to_datetime(expiration, errors="coerce")
-    if pd.isna(eff) or pd.isna(exp):
+def _parse_notation(value: Any) -> Optional[int]:
+    num = _parse_float(value)
+    if num is None or num != int(num):
         return None
-    days = (exp - eff).days
-    if days <= 0:
-        return None
-    years = days / 365.25
-    benchmarks = [1, 2, 3, 4, 5, 7, 10, 12, 15, 20, 30]
-    nearest = min(benchmarks, key=lambda y: abs(y - years))
-    if abs(nearest - years) / nearest <= 0.08:
-        return float(nearest), f"{nearest}y", True
-    label = f"{years:.0f}y" if abs(years - round(years)) < 0.1 else f"{years:.1f}y"
-    return years, label, False
-
-
-def _underlier_text(row: pd.Series) -> Optional[str]:
-    val = _first(row, _UNDERLIER_COLS)
-    if val is None:
-        return None
-    return str(val).strip()
-
-
-def _is_vanilla_sofr(underlier: str) -> bool:
-    text = underlier.strip()
-    if " vs " in text.lower():
-        return False
-    return bool(_VANILLA_SOFR_RE.match(text))
-
-
-def _looks_usd(row: pd.Series) -> bool:
-    val = _first(row, _CURRENCY_COLS)
-    if val is None:
-        return False
-    return bool(_USD_RE.search(str(val).strip()))
-
-
-def _is_trad(row: pd.Series) -> bool:
-    val = _first(row, _EVENT_COLS)
-    if val is None:
-        return True
-    return str(val).strip().upper() in {"TRAD", "NEWT", "NEW", "TRADE"}
-
-
-def _pay_fixed_sign(row: pd.Series) -> int:
-    for col in row.index:
-        name = str(col).lower()
-        if "direction" not in name and not ("pay" in name and "receive" in name):
-            continue
-        val = str(row[col]).strip().upper()
-        if val in {"PAYER", "PAY FIXED", "P"} or (
-            "PAY" in val and "RECEIVE" not in val
-        ):
-            return 1
-        if val in {"RECEIVER", "RECEIVE FIXED", "R", "REC"} or "RECEIVE" in val:
-            return -1
-    return 1
+    return int(num)
 
 
 def _truthy(value: Any) -> bool:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if value is None:
         return False
     if isinstance(value, bool):
         return value
-    text = str(value).strip().lower()
-    return text in {"true", "1", "yes", "y", "t"}
+    return str(value).strip().lower() in {"true", "1", "yes", "y", "t"}
 
 
-def _package_key(row: pd.Series, leg_id: str, event_ts: datetime) -> str | None:
-    """Link legs that belong to the same SDR package; None if not a package print."""
-    if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
-        return None
-    price = _first(row, _PACKAGE_PRICE_COLS)
-    if price is not None:
-        return f"pkg:{str(price).strip()}"
-    # Packaged rows sometimes omit price; keep same-timestamp packaged legs together
-    # without merging into the unlinked pool.
-    ts_key = event_ts.astimezone(timezone.utc).isoformat()
-    return f"pkg:noprice:{ts_key}"
+def _is_capped(value: Any) -> bool:
+    return value is not None and str(value).strip().endswith("+")
+
+
+def _is_vanilla_sofr(underlier: str) -> bool:
+    if " vs " in underlier.lower():
+        return False
+    return bool(_VANILLA_SOFR_RE.match(underlier.strip()))
 
 
 def _normalize_rate_pct(raw: Optional[float]) -> tuple[Optional[float], Optional[str]]:
-    """Return (rate_pct, reject_reason)."""
     if raw is None:
         return None, "missing_fixed_rate"
     rate = float(raw)
@@ -224,103 +150,145 @@ def _normalize_rate_pct(raw: Optional[float]) -> tuple[Optional[float], Optional
     return rate, None
 
 
-def _is_seasoned(
-    effective: Any,
-    event_ts: datetime,
-    max_days: int = DEFAULT_MAX_SEASONED_DAYS,
-) -> bool:
-    """True when effective is more than max_days before the event calendar date.
-
-    Spot (T+0..T+2) and forward starts (effective on/after event) are kept.
-    """
-    eff = pd.to_datetime(effective, errors="coerce")
-    if pd.isna(eff):
-        return False
-    event_day = (
-        event_ts.astimezone(timezone.utc).date()
-        if event_ts.tzinfo
-        else event_ts.date()
-    )
-    eff_day = pd.Timestamp(eff).date()
-    lag_days = (event_day - eff_day).days
-    return lag_days > max_days
+def tenor_from_days(days: int) -> tuple[float, str]:
+    """(tenor_years, label): whole years within 21 days snap, short odd tenors in months."""
+    years = days / _DAYS_PER_YEAR
+    whole = round(years)
+    if 1 <= whole <= 50 and abs(days - whole * _DAYS_PER_YEAR) <= _YEAR_SNAP_DAYS:
+        return float(whole), f"{whole}y"
+    if years < 2:
+        return years, f"{max(1, round(days / _DAYS_PER_MONTH))}m"
+    return years, f"{years:.1f}y"
 
 
-def row_to_leg(
-    row: pd.Series,
-    index: int,
-    *,
-    max_seasoned_days: int = DEFAULT_MAX_SEASONED_DAYS,
-) -> tuple[Optional[SwapLeg], Optional[str]]:
-    """Return (leg, reject_reason)."""
-    if not _is_trad(row):
-        return None, "not_trad"
-    if not _looks_usd(row):
+def _upfront(row: pd.Series) -> tuple[Optional[str], Optional[float]]:
+    kinds = _text(row, _OTHER_TYPE_COLS)
+    if kinds is None:
+        return None, None
+    parts = [k.strip().upper() for k in kinds.split(";")]
+    if "UFRO" not in parts:
+        return None, None
+    amounts = (_text(row, _OTHER_AMOUNT_COLS) or "").split(";")
+    total = 0.0
+    for kind, amount in zip(parts, amounts + [""] * (len(parts) - len(amounts))):
+        if kind != "UFRO":
+            continue
+        val = _parse_float(amount)
+        if val is None:
+            return "UFRO", None
+        total += val
+    return "UFRO", total
+
+
+def _package_key(row: pd.Series, event_ts: datetime) -> Optional[str]:
+    """Link legs of the same SDR package; None if not a package print."""
+    if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
+        return None
+    price = _first(row, _PACKAGE_PRICE_COLS)
+    if price is not None:
+        return f"pkg:{str(price).strip()}"
+    # Packaged rows sometimes omit price; keep same-timestamp packaged legs together.
+    return f"pkg:noprice:{event_ts.astimezone(timezone.utc).isoformat()}"
+
+
+def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
+    """Return (leg, reject_reason) for one lifecycle-resolved trade row."""
+    currency = _text(row, _CURRENCY_COLS)
+    if currency is None or not _USD_RE.search(currency):
         return None, "not_usd"
-
-    underlier = _underlier_text(row)
+    underlier = _text(row, _UNDERLIER_COLS)
     if underlier is None or not _is_vanilla_sofr(underlier):
         return None, "not_vanilla_sofr"
 
-    ts = _parse_timestamp(_first(row, _TIMESTAMP_COLS))
-    if ts is None:
+    event_ts = _parse_timestamp(_first(row, ["first_event_ts", "Event timestamp"]))
+    if event_ts is None:
         return None, "missing_timestamp"
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
+    execution_ts = _parse_timestamp(_first(row, ["first_execution_ts", "Execution Timestamp"])) or event_ts
 
-    notional = _parse_float(_first(row, _NOTIONAL_COLS))
+    raw_first = _first(row, ["first_notional"] + _NOTIONAL_COLS)
+    raw_current = _first(row, _NOTIONAL_COLS)
+    notional = _parse_float(raw_first)
     if notional is None or notional <= 0:
         return None, "missing_notional"
-    notional_mm = notional / 1_000_000.0
+    current = _parse_float(raw_current)
+    if current is None:
+        current = notional
 
-    effective = _first(row, _EFFECTIVE_COLS)
-    tenor = _tenor_from_dates(effective, _first(row, _EXPIRATION_COLS))
-    if tenor is None:
+    effective = _parse_date(_first(row, _EFFECTIVE_COLS))
+    expiration = _parse_date(_first(row, _EXPIRATION_COLS))
+    if effective is None or expiration is None:
         return None, "missing_tenor"
-    tenor_years, tenor_label, _is_bench = tenor
-
-    if _is_seasoned(effective, ts, max_days=max_seasoned_days):
-        return None, "seasoned"
+    trade_day = execution_ts.astimezone(NEW_YORK).date()
+    start = max(effective, trade_day)
+    days = (expiration - start).days
+    if days <= 0:
+        return None, "missing_tenor"
+    tenor_years, tenor_label = tenor_from_days(days)
+    gap = (effective - trade_day).days
+    forward_start_years = gap / _DAYS_PER_YEAR if gap > _SPOT_DAYS else 0.0
+    if 0 < gap <= _SPOT_DAYS:
+        # spot start: measure the tenor from the effective date, as quoted
+        tenor_years, tenor_label = tenor_from_days((expiration - effective).days)
 
     rate, rate_reject = _normalize_rate_pct(_parse_float(_first(row, _RATE_COLS)))
     if rate_reject is not None:
         return None, rate_reject
 
-    disc = _first(row, _DISC_ID_COLS)
-    leg_id = str(disc) if disc is not None else f"row-{index}"
+    upfront_type, upfront_amount = _upfront(row)
+    disc = _text(row, ["Dissemination Identifier"])
+    leg_key = _text(row, ["leg_key"]) or disc
+    if leg_key is None:
+        return None, "missing_id"
 
+    terminated = _parse_timestamp(_first(row, ["terminated_ts"]))
     leg = SwapLeg(
-        leg_id=leg_id,
-        timestamp=ts,
+        leg_key=leg_key,
+        dissemination_id=disc or leg_key,
+        original_dissemination_id=_text(row, ["Original Dissemination Identifier"]),
+        status=_text(row, ["status"]) or "active",
+        action_type=_text(row, ["Action type"]),
+        event_type=_text(row, ["Event type"]),
+        execution_ts=execution_ts,
+        event_ts=event_ts,
+        source_file_date=_first(row, ["source_file_date"]),
+        terminated_ts=terminated,
+        termination_event=_text(row, ["termination_event"]),
+        effective_date=effective,
+        expiration_date=expiration,
         tenor_years=tenor_years,
         tenor_label=tenor_label,
-        notional_mm=notional_mm,
-        fixed_rate=rate,
-        pay_fixed_sign=_pay_fixed_sign(row),
-        package_key=_package_key(row, leg_id, ts),
-        raw={str(k): (None if pd.isna(v) else v) for k, v in row.items()},
+        forward_start_years=forward_start_years,
+        notional=notional,
+        current_notional=current,
+        notional_capped=_is_capped(raw_first) or _is_capped(raw_current),
+        fixed_rate_pct=rate,
+        upfront_amount=upfront_amount,
+        upfront_type=upfront_type,
+        dv01=0.0,
+        package_indicator=_truthy(_first(row, _PACKAGE_INDICATOR_COLS)),
+        package_price=_parse_float(_first(row, _PACKAGE_PRICE_COLS)),
+        package_price_notation=_parse_notation(_first(row, _PACKAGE_PRICE_NOTATION_COLS)),
+        package_spread=_parse_float(_first(row, _PACKAGE_SPREAD_COLS)),
+        package_spread_notation=_parse_notation(_first(row, _PACKAGE_SPREAD_NOTATION_COLS)),
+        cleared=_text(row, _CLEARED_COLS),
+        block=_truthy(_first(row, _BLOCK_COLS)),
+        platform=_text(row, _PLATFORM_COLS),
+        underlier=underlier,
+        package_key=_package_key(row, event_ts),
     )
     return leg, None
 
 
-def normalize_frame(
-    df: pd.DataFrame,
-    *,
-    max_seasoned_days: int = DEFAULT_MAX_SEASONED_DAYS,
-) -> NormalizeResult:
+def normalize_frame(trades: pd.DataFrame, *, dv01=None) -> NormalizeResult:
     legs: list[SwapLeg] = []
     rejects: Counter[str] = Counter()
-    for i, (_, row) in enumerate(df.iterrows()):
-        leg, reason = row_to_leg(row, i, max_seasoned_days=max_seasoned_days)
+    for _, row in trades.iterrows():
+        leg, reason = row_to_leg(row)
         if leg is None:
             rejects[reason or "unknown"] += 1
         else:
             legs.append(leg)
-    return NormalizeResult(
-        legs=legs,
-        rejects=dict(rejects),
-        rows_seen=len(df),
-    )
+    return NormalizeResult(legs=legs, rejects=dict(rejects), rows_seen=len(trades))
 
 
 def is_benchmark_tenor(tenor_label: str) -> bool:

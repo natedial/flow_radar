@@ -8,6 +8,7 @@ from flow_radar.cluster import cluster_by_timestamp
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.emit import write_hits
 from flow_radar.fetch.dtcc import fetch_rates_frame, resolve_latest_business_day
+from flow_radar.lifecycle import resolve_lifecycle
 from flow_radar.matchers.registry import match_cluster
 from flow_radar.models import StructureHit
 from flow_radar.normalize import NormalizeResult, normalize_frame
@@ -36,10 +37,11 @@ def identify_structures(
     cache_dir: Path | None = None,
 ) -> IdentifyResult:
     df = fetch_rates_frame(day, cache_dir=cache_dir)
-    normalize = normalize_frame(df)
+    normalize = normalize_frame(resolve_lifecycle(df).trades)
     dv01 = StaticTenorDv01.from_yaml(dv01_path or default_dv01_path())
     hits: list[StructureHit] = []
-    for cluster in cluster_by_timestamp(normalize.legs):
+    active = [leg for leg in normalize.legs if leg.status == "active"]
+    for cluster in cluster_by_timestamp(active):
         hits.extend(match_cluster(cluster, dv01))
     report = build_report(
         day=day.isoformat(),

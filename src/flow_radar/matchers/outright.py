@@ -13,10 +13,10 @@ def match_outrights(legs: list[SwapLeg]) -> list[StructureHit]:
                 label=outright_label(leg),
                 tenors=(leg.tenor_label,),
                 size_mm=leg.notional_mm,
-                level=leg.fixed_rate,
+                level=leg.fixed_rate_pct,
                 confidence=Confidence.HIGH,
                 legs=(leg,),
-                timestamp=leg.timestamp,
+                timestamp=leg.event_ts,
             )
         )
     return hits
