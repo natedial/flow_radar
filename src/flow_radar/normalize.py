@@ -51,6 +51,11 @@ _CURRENCY_COLS = [
     "Notional currency 1",
 ]
 _DISC_ID_COLS = ["Dissemination Identifier", "Dissemination ID", "DISSEMINATION_ID"]
+_PACKAGE_INDICATOR_COLS = ["Package indicator", "Package Indicator"]
+_PACKAGE_PRICE_COLS = [
+    "Package transaction price",
+    "Package Transaction Price",
+]
 
 BENCHMARK_TENORS = {
     "1y",
@@ -185,6 +190,28 @@ def _pay_fixed_sign(row: pd.Series) -> int:
     return 1
 
 
+def _truthy(value: Any) -> bool:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return False
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    return text in {"true", "1", "yes", "y", "t"}
+
+
+def _package_key(row: pd.Series, leg_id: str, event_ts: datetime) -> str | None:
+    """Link legs that belong to the same SDR package; None if not a package print."""
+    if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
+        return None
+    price = _first(row, _PACKAGE_PRICE_COLS)
+    if price is not None:
+        return f"pkg:{str(price).strip()}"
+    # Packaged rows sometimes omit price; keep same-timestamp packaged legs together
+    # without merging into the unlinked pool.
+    ts_key = event_ts.astimezone(timezone.utc).isoformat()
+    return f"pkg:noprice:{ts_key}"
+
+
 def _normalize_rate_pct(raw: Optional[float]) -> tuple[Optional[float], Optional[str]]:
     """Return (rate_pct, reject_reason)."""
     if raw is None:
@@ -270,6 +297,7 @@ def row_to_leg(
         notional_mm=notional_mm,
         fixed_rate=rate,
         pay_fixed_sign=_pay_fixed_sign(row),
+        package_key=_package_key(row, leg_id, ts),
         raw={str(k): (None if pd.isna(v) else v) for k, v in row.items()},
     )
     return leg, None

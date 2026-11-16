@@ -47,6 +47,8 @@ Dropped (counted in `--report`):
 
 Package matching uses **benchmark tenors only** (1y–30y grid); odd tenors still emit as outrights.
 
+Legs sharing an SDR `Package indicator` + `Package transaction price` are matched together. Groups larger than 8 legs (compression / book dumps) emit as outrights only so combinatorial matching cannot invent fake flies.
+
 ## How it works
 
 1. Download DTCC `CFTC_CUMULATIVE_RATES_YYYY_MM_DD.zip` (cached locally)

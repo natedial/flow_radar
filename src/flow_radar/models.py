@@ -31,6 +31,8 @@ class SwapLeg:
     fixed_rate: Optional[float]  # percent, e.g. 4.07
     # +1 = pay fixed, -1 = receive fixed (from reporting convention)
     pay_fixed_sign: int
+    # SDR package linkage (Package indicator + transaction price); None if outright print
+    package_key: str | None = None
     raw: dict = field(default_factory=dict, compare=False, hash=False)
 
     @property
