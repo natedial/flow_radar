@@ -14,6 +14,7 @@ from conftest import FIXTURE_CSV, write_zip
 from flow_radar.cli import app
 from flow_radar.fetch.dtcc import cumulative_rates_filename
 from flow_radar.pipeline import build_window, resolve_latest_file_date
+from flow_radar.report import format_report
 from flow_radar.store import read_partition
 
 D21, D22 = date(2026, 7, 21), date(2026, 7, 22)
@@ -197,3 +198,23 @@ def test_resolve_latest_file_date_steps_back_over_missing_day(tmp_path: Path) ->
     # Friday 24th: Thursday 23rd is not published, Wednesday 22nd is cached
     assert resolve_latest_file_date(date(2026, 7, 24), cache_dir=tmp_path, client=client) == D22
     assert seen == [cumulative_rates_filename(date(2026, 7, 23))]
+
+
+def test_package_over_twenty_legs_stored_but_not_matched(tmp_path: Path) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "data"
+    ts = "2026-07-22T15:30:09Z"
+    package = [
+        _trade(f"K{i:02d}", ts, eff="2026-07-24", exp=f"20{30 + i % 10}-07-24", **{"Package indicator": "TRUE"})
+        for i in range(21)
+    ]
+    single = _trade("S", "2026-07-22T16:00:00Z", eff="2026-07-24", exp="2036-07-24")
+    write_zip(cache, D22, _csv(*package, single))
+    res = build_window(D22, store_root=store, lookback=1, cache_dir=cache, client=_offline())
+    legs = read_partition(store, "legs", D22).set_index("leg_key")
+    assert (legs.loc[[f"K{i:02d}" for i in range(21)], "package_legs"] == 21).all()
+    assert legs.loc[[f"K{i:02d}" for i in range(21)], "structure_key"].isna().all()
+    assert pd.isna(legs.loc["S", "package_legs"])
+    assert read_partition(store, "structures", D22)["label"].tolist() == ["10y SFR 100mm 4.00"]
+    assert res.report.legs_in_large_packages == 21
+    assert res.report.large_packages == 1
+    assert "over 20 legs" in format_report(res.report)

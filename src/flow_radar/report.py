@@ -44,6 +44,9 @@ class RunReport:
     worst_disagreements: list[tuple[str, float, float]] = field(default_factory=list)
     meaningful_count: int = 0
     meaningful_cutoff: float = 0.0
+    legs_in_large_packages: int = 0
+    large_packages: int = 0
+    max_package_legs: int = 0
 
 
 def build_report(
@@ -59,6 +62,8 @@ def build_report(
     legs_late_report: int,
     hits: Sequence[StructureHit],
     meaningful_cutoff: float,
+    compressions: Sequence[SwapLeg] = (),
+    max_package_legs: int = 0,
     top_n: int = 10,
 ) -> RunReport:
     checked = [h for h in hits if h.package_agrees is not None]
@@ -90,6 +95,10 @@ def build_report(
         worst_disagreements=disagreements[:top_n],
         meaningful_count=sum(1 for h in hits if h.meaningful),
         meaningful_cutoff=meaningful_cutoff,
+        legs_in_large_packages=len(compressions),
+        # a package split over consecutive seconds shares one key, so count keys
+        large_packages=len({leg.package_key for leg in compressions}),
+        max_package_legs=max_package_legs,
     )
 
 
@@ -113,6 +122,11 @@ def format_report(report: RunReport) -> str:
     lines.append(f"    cancelled:       {report.legs_cancelled}")
     lines.append(f"    capped notional: {report.legs_capped}")
     lines.append(f"    late reports:    {report.legs_late_report} (dropped)")
+    if report.legs_in_large_packages:
+        lines.append(
+            f"    in packages over {report.max_package_legs} legs: {report.legs_in_large_packages}"
+            f" legs in {report.large_packages} packages (stored, not matched)"
+        )
     if report.rejects:
         lines.append("  rejects:")
         for reason, n in sorted(report.rejects.items(), key=lambda kv: (-kv[1], kv[0])):

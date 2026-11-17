@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.matchers.registry import match_cluster
@@ -77,3 +77,35 @@ def test_separate_package_keys_do_not_cross_match() -> None:
     )
     assert all(h.structure_type == StructureType.OUTRIGHT for h in hits)
     assert len(hits) == 2
+
+
+def _pkg_leg(i: int, key: str | None, seconds: float = 0.0) -> SwapLeg:
+    return make_leg(leg_key=f"P{i}", event_ts=TS + timedelta(seconds=seconds), package_key=key)
+
+
+def test_size_packages_counts_a_package_split_across_seconds() -> None:
+    from flow_radar.cluster import size_packages
+
+    legs = [_pkg_leg(i, "pkg:876,962", 0) for i in range(15)]
+    legs += [_pkg_leg(100 + i, "pkg:876,962", 1) for i in range(10)]
+    sized = size_packages(legs)
+    assert {leg.package_legs for leg in sized} == {25}
+
+
+def test_size_packages_separates_same_key_far_apart_and_leaves_unlinked() -> None:
+    from flow_radar.cluster import size_packages
+
+    legs = [_pkg_leg(1, "pkg:0", 0), _pkg_leg(2, "pkg:0", 0), _pkg_leg(3, "pkg:0", 600), _pkg_leg(4, None)]
+    sized = {leg.leg_key: leg.package_legs for leg in size_packages(legs)}
+    assert sized == {"P1": 2, "P2": 2, "P3": 1, "P4": None}
+
+
+def test_split_compressions_excludes_packages_over_twenty_legs() -> None:
+    from flow_radar.cluster import MAX_PACKAGE_LEGS, size_packages, split_compressions
+
+    assert MAX_PACKAGE_LEGS == 20
+    big = [_pkg_leg(i, "pkg:big") for i in range(21)]
+    small = [_pkg_leg(100 + i, "pkg:small") for i in range(20)]
+    kept, excluded = split_compressions(size_packages(big + small + [_pkg_leg(999, None)]))
+    assert {leg.leg_key for leg in excluded} == {leg.leg_key for leg in big}
+    assert len(kept) == 21

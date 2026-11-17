@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from flow_radar.cluster import cluster_by_timestamp
+from flow_radar.cluster import MAX_PACKAGE_LEGS, cluster_by_timestamp, size_packages, split_compressions
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.fetch.dtcc import (
     business_days_ending,
@@ -71,8 +71,10 @@ def build_window(
             legs.append(leg)
         # executed after `day`: belongs to a later run
 
+    legs = size_packages(legs)
+    active, compressions = split_compressions([leg for leg in legs if leg.status == "active"])
     hits: list[StructureHit] = []
-    for cluster in cluster_by_timestamp([leg for leg in legs if leg.status == "active"]):
+    for cluster in cluster_by_timestamp(active):
         hits.extend(match_cluster(cluster, dv01))
 
     dates = sorted(set(window) | {partition_date(leg.execution_ts) for leg in legs})
@@ -93,6 +95,8 @@ def build_window(
         legs=legs,
         legs_late_report=late,
         hits=hits,
+        compressions=compressions,
+        max_package_legs=MAX_PACKAGE_LEGS,
         meaningful_cutoff=dv01.meaningful_cutoff,
     )
     reports = store_root / "reports"
