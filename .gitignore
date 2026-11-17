@@ -13,3 +13,4 @@ out.parquet
 .env
 .env.*
 !.env.example
+data/

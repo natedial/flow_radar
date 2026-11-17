@@ -6,58 +6,51 @@ from typing import Optional
 
 import typer
 
-from flow_radar.pipeline import run
+from flow_radar.emit import write_hits
+from flow_radar.pipeline import DEFAULT_LOOKBACK, build_window, resolve_latest_file_date
 from flow_radar.report import format_report
+from flow_radar.store import partition_date
 
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="DTCC SDR USD SOFR IRS structure radar",
+    help="DTCC SDR USD SOFR swap flow record",
 )
 
 
 @app.callback()
 def _root() -> None:
-    """Identify USD SOFR IRS structures from DTCC SDR prints."""
+    """Record USD SOFR swap structures from DTCC SDR prints."""
 
 
 @app.command("run")
 def run_cmd(
-    date: Optional[str] = typer.Option(
-        None, "--date", help="Trade date YYYY-MM-DD (DTCC EOD cumulative file)"
+    date: Optional[str] = typer.Option(None, "--date", help="DTCC file date YYYY-MM-DD"),
+    latest: bool = typer.Option(False, "--latest", help="Use the most recent published file"),
+    store: Path = typer.Option(Path("data"), "--store", help="Store root for legs/structures partitions"),
+    lookback: int = typer.Option(DEFAULT_LOOKBACK, "--lookback", help="Weekdays of files to load and rewrite"),
+    dv01: Optional[Path] = typer.Option(None, "--dv01", help="DV01 YAML (default: config/dv01_static.yaml)"),
+    cache_dir: Optional[Path] = typer.Option(None, "--cache-dir", help="DTCC zip cache directory"),
+    output: Optional[Path] = typer.Option(
+        None, "-o", "--output", help="Also export this file date's structures to .csv or .parquet"
     ),
-    latest: bool = typer.Option(False, "--latest", help="Use latest weekday EOD file"),
-    output: Path = typer.Option(..., "-o", "--output", help="Output .csv or .parquet"),
-    dv01: Optional[Path] = typer.Option(
-        None, "--dv01", help="Path to static DV01 YAML (default: config/dv01_static.yaml)"
-    ),
-    cache_dir: Optional[Path] = typer.Option(
-        None, "--cache-dir", help="DTCC zip cache directory"
-    ),
-    report: bool = typer.Option(
-        False, "--report", help="Print QA summary (counts, rejects, top labels)"
-    ),
-    report_file: Optional[Path] = typer.Option(
-        None, "--report-file", help="Write QA summary to this path"
-    ),
+    report: bool = typer.Option(False, "--report", help="Print the validation report"),
 ) -> None:
-    """Fetch DTCC rates prints, identify structures, write labeled output."""
-    day = datetime.strptime(date, "%Y-%m-%d").date() if date else None
-    result = run(
-        day=day,
-        latest=latest,
-        output=output,
-        dv01_path=dv01,
-        cache_dir=cache_dir,
-    )
-    typer.echo(f"Wrote {len(result.hits)} structures → {output}")
-    if report or report_file is not None:
-        text = format_report(result.report)
-        if report:
-            typer.echo(text, nl=False)
-        if report_file is not None:
-            report_file.write_text(text)
-            typer.echo(f"Wrote report → {report_file}")
+    """Load a window of DTCC files, identify structures, rewrite the store's partitions."""
+    if latest and date:
+        raise typer.BadParameter("Pass either --date or --latest, not both")
+    if not latest and not date:
+        raise typer.BadParameter("Provide --date YYYY-MM-DD or --latest")
+    day = resolve_latest_file_date(cache_dir=cache_dir) if latest else datetime.strptime(date, "%Y-%m-%d").date()
+
+    result = build_window(day, store_root=store, lookback=lookback, dv01_path=dv01, cache_dir=cache_dir)
+    typer.echo(f"Wrote {len(result.legs)} legs, {len(result.hits)} structures → {store}")
+    if output is not None:
+        todays = [h for h in result.hits if partition_date(h.execution_ts) == day]
+        write_hits(todays, output)
+        typer.echo(f"Exported {len(todays)} structures for {day.isoformat()} → {output}")
+    if report:
+        typer.echo(format_report(result.report), nl=False)
 
 
 if __name__ == "__main__":

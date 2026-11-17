@@ -5,27 +5,11 @@ from pathlib import Path
 import pandas as pd
 
 from flow_radar.models import StructureHit
+from flow_radar.store import structures_frame
 
 
 def hits_to_frame(hits: list[StructureHit]) -> pd.DataFrame:
-    rows = []
-    for hit in hits:
-        rows.append(
-            {
-                "timestamp": hit.timestamp.isoformat(),
-                "structure_type": hit.structure_type.value,
-                "label": hit.label,
-                "tenors": "|".join(hit.tenors),
-                "size_mm": hit.size_mm,
-                "level": hit.level,
-                "confidence": hit.confidence.value,
-                "leg_ids": "|".join(hit.leg_ids),
-                "raw_notionals": "|".join(
-                    f"{leg.tenor_label}:{leg.notional_mm:g}" for leg in hit.legs
-                ),
-            }
-        )
-    return pd.DataFrame(rows)
+    return structures_frame(hits)
 
 
 def write_hits(hits: list[StructureHit], path: Path) -> None:

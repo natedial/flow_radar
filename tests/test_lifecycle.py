@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from flow_radar.lifecycle import resolve_lifecycle
+
+COLS = [
+    "Dissemination Identifier",
+    "Original Dissemination Identifier",
+    "Action type",
+    "Event type",
+    "Event timestamp",
+    "Execution Timestamp",
+    "Notional amount-Leg 1",
+    "Fixed rate-Leg 1",
+    "Package transaction price",
+]
+
+
+def frame(*rows: tuple) -> pd.DataFrame:
+    return pd.DataFrame([dict(zip(COLS, r)) for r in rows], columns=COLS).astype(object).where(
+        lambda d: d.notna(), pd.NA
+    )
+
+
+def test_correction_replaces_terms_and_traded_notional_keeps_first_times() -> None:
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T19:59:59Z", "50,000,000", "0.0400", "-0.0001"),
+        ("B", "A", "CORR", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:04:00Z", "40,000,000", "0.0410", None),
+    )
+    r = resolve_lifecycle(df)
+    assert len(r.trades) == 1
+    row = r.trades.iloc[0]
+    assert row["leg_key"] == "A"
+    assert row["Fixed rate-Leg 1"] == "0.0410"
+    assert row["Notional amount-Leg 1"] == "40,000,000"
+    # a correction fixes the report, so its notional is what traded (spec: only a MODI keeps the first)
+    assert row["first_notional"] == "40,000,000"
+    assert row["first_event_ts"] == "2026-07-22T20:00:00Z"
+    assert row["first_execution_ts"] == "2026-07-22T19:59:59Z"
+    # a field the amendment omits is filled from the earlier report
+    assert row["Package transaction price"] == "-0.0001"
+    assert row["status"] == "active"
+    assert r.amendments_applied == 1
+
+
+def test_chain_of_two_amendments_resolves_to_root() -> None:
+    df = frame(
+        ("C", "B", "MODI", "TRAD", "2026-07-22T20:10:00Z", "2026-07-22T20:00:00Z", "30,000,000", "0.0420", None),
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "MODI", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:00:00Z", "40,000,000", "0.0410", None),
+    )
+    r = resolve_lifecycle(df)
+    assert len(r.trades) == 1
+    row = r.trades.iloc[0]
+    assert row["leg_key"] == "A"
+    assert row["Fixed rate-Leg 1"] == "0.0420"
+    assert row["first_notional"] == "50,000,000"
+
+
+def test_error_cancels() -> None:
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "EROR", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:00:00Z", None, None, None),
+    )
+    row = resolve_lifecycle(df).trades.iloc[0]
+    assert row["status"] == "cancelled"
+
+
+def test_termination_annotates_but_keeps_trade() -> None:
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "TERM", "ETRM", "2026-07-22T21:00:00Z", "2026-07-22T21:00:00Z", "0", None, None),
+    )
+    r = resolve_lifecycle(df)
+    row = r.trades.iloc[0]
+    assert row["status"] == "active"
+    assert row["termination_event"] == "ETRM"
+    assert row["terminated_ts"] == "2026-07-22T21:00:00Z"
+    assert row["Notional amount-Leg 1"] == "50,000,000"
+    assert r.amendments_applied == 0
+
+
+def test_orphan_lifecycle_row_dropped() -> None:
+    df = frame(
+        ("B", "Z", "MODI", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:00:00Z", "40,000,000", "0.0410", None),
+    )
+    r = resolve_lifecycle(df)
+    assert r.trades.empty
+    assert r.dropped == {"lifecycle_orphan": 1}
+
+
+def test_root_not_a_new_trade_dropped() -> None:
+    df = frame(
+        ("A", None, "NEWT", "COMP", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+    )
+    r = resolve_lifecycle(df)
+    assert r.trades.empty
+    assert r.dropped == {"not_new_trade": 1}
+
+
+def test_cycle_does_not_hang() -> None:
+    df = frame(
+        ("A", "B", "MODI", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "1", "0.04", None),
+        ("B", "A", "MODI", "TRAD", "2026-07-22T20:01:00Z", "2026-07-22T20:00:00Z", "1", "0.04", None),
+    )
+    r = resolve_lifecycle(df)
+    assert r.trades.empty
+
+
+def test_fixture_modi_and_term(sdr_sample) -> None:
+    trades = resolve_lifecycle(sdr_sample).trades.set_index("leg_key")
+    # MODI 4345438573000001101 amends 4342889174000001401
+    assert "4342889174000001401" in trades.index
+    assert "4345438573000001101" not in trades.index
+    # TERM 4339938084000001601 ends 4339933242000001301
+    term = trades.loc["4339933242000001301"]
+    assert term["status"] == "active"
+    assert term["termination_event"] == "ETRM"
+    assert trades.index.is_unique
+
+
+def test_modi_after_correction_keeps_corrected_traded_notional() -> None:
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "CORR", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:00:00Z", "65,000,000", "0.0400", None),
+        ("C", "B", "MODI", "TRAD", "2026-07-22T20:10:00Z", "2026-07-22T20:00:00Z", "30,000,000", "0.0400", None),
+    )
+    row = resolve_lifecycle(df).trades.iloc[0]
+    assert row["first_notional"] == "65,000,000"
+    assert row["Notional amount-Leg 1"] == "30,000,000"
