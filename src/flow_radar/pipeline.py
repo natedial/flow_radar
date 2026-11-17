@@ -11,7 +11,7 @@ import httpx
 from flow_radar.cluster import MAX_PACKAGE_LEGS, cluster_by_timestamp, size_packages, split_compressions
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.fetch.dtcc import (
-    business_days_ending,
+    window_days,
     cumulative_rates_filename,
     cumulative_rates_url,
     default_cache_dir,
@@ -59,7 +59,7 @@ def build_window(
     dv01 = StaticTenorDv01.from_yaml(dv01_path or default_dv01_path())
     normalized = normalize_frame(lifecycle.trades, dv01=dv01)
 
-    window = business_days_ending(day, lookback)
+    window = window_days(day, lookback)
     start = window[0]
     legs: list[SwapLeg] = []
     late = 0
@@ -77,6 +77,7 @@ def build_window(
     for cluster in cluster_by_timestamp(active):
         hits.extend(match_cluster(cluster, dv01))
 
+    # every calendar day, so a weekend that no longer has legs is rewritten empty
     dates = sorted(set(window) | {partition_date(leg.execution_ts) for leg in legs})
     structure_of = {key: hit.structure_key for hit in hits for key in hit.leg_keys}
     lf = legs_frame(legs, structure_of)

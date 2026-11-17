@@ -23,7 +23,7 @@ def frame(*rows: tuple) -> pd.DataFrame:
     )
 
 
-def test_correction_replaces_terms_keeps_first_times_and_notional() -> None:
+def test_correction_replaces_terms_and_traded_notional_keeps_first_times() -> None:
     df = frame(
         ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T19:59:59Z", "50,000,000", "0.0400", "-0.0001"),
         ("B", "A", "CORR", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:04:00Z", "40,000,000", "0.0410", None),
@@ -34,7 +34,8 @@ def test_correction_replaces_terms_keeps_first_times_and_notional() -> None:
     assert row["leg_key"] == "A"
     assert row["Fixed rate-Leg 1"] == "0.0410"
     assert row["Notional amount-Leg 1"] == "40,000,000"
-    assert row["first_notional"] == "50,000,000"
+    # a correction fixes the report, so its notional is what traded (spec: only a MODI keeps the first)
+    assert row["first_notional"] == "40,000,000"
     assert row["first_event_ts"] == "2026-07-22T20:00:00Z"
     assert row["first_execution_ts"] == "2026-07-22T19:59:59Z"
     # a field the amendment omits is filled from the earlier report
@@ -117,3 +118,14 @@ def test_fixture_modi_and_term(sdr_sample) -> None:
     assert term["status"] == "active"
     assert term["termination_event"] == "ETRM"
     assert trades.index.is_unique
+
+
+def test_modi_after_correction_keeps_corrected_traded_notional() -> None:
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "CORR", "TRAD", "2026-07-22T20:05:00Z", "2026-07-22T20:00:00Z", "65,000,000", "0.0400", None),
+        ("C", "B", "MODI", "TRAD", "2026-07-22T20:10:00Z", "2026-07-22T20:00:00Z", "30,000,000", "0.0400", None),
+    )
+    row = resolve_lifecycle(df).trades.iloc[0]
+    assert row["first_notional"] == "65,000,000"
+    assert row["Notional amount-Leg 1"] == "30,000,000"

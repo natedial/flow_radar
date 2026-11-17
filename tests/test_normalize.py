@@ -183,3 +183,19 @@ def test_cluster_by_event_timestamp() -> None:
         [make_leg(leg_key="a", event_ts=t1), make_leg(leg_key="b", event_ts=t2), make_leg(leg_key="c", event_ts=t1)]
     )
     assert [[l.leg_key for l in c] for c in clusters] == [["a", "c"], ["b"]]
+
+
+def test_fixed_rate_on_leg_two_is_used() -> None:
+    # real SDR rows: leg 1 floating (Spread-Leg 1 = 0), fixed rate reported on leg 2
+    result = _normalize(_row(rate=None, **{"Fixed rate-Leg 2": "0.0405", "Spread-Leg 1": "0"}))
+    assert [leg.fixed_rate_pct for leg in result.legs] == [pytest.approx(4.05)]
+
+
+def test_all_nines_placeholder_price_is_not_a_package_link() -> None:
+    result = _normalize(
+        _row(pkg="TRUE", pkg_price="9.9999999999", pkg_price_notation="3"),
+        _row(**{"Dissemination Identifier": "2"}, pkg="TRUE", pkg_price="-14,596", pkg_price_notation="1"),
+    )
+    keys = {leg.leg_key: leg.package_key for leg in result.legs}
+    assert keys["1"] == "pkg:noprice:2026-07-22T20:00:47+00:00"
+    assert keys["2"] == "pkg:-14,596"

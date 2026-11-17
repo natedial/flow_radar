@@ -19,7 +19,8 @@ NEW_YORK = ZoneInfo("America/New_York")
 
 # DTCC / CFTC column names vary slightly across vintages; accept aliases.
 _NOTIONAL_COLS = ["Notional amount-Leg 1", "Notional Amount 1", "Notional amount 1"]
-_RATE_COLS = ["Fixed rate-Leg 1", "Fixed Rate 1", "Fixed rate 1"]
+# Leg 1 first; some fixed/float swaps report leg 1 floating and the fixed rate on leg 2.
+_RATE_COLS = ["Fixed rate-Leg 1", "Fixed Rate 1", "Fixed rate 1", "Fixed rate-Leg 2", "Fixed Rate 2", "Fixed rate 2"]
 _EFFECTIVE_COLS = ["Effective Date", "Effective date", "Effective Date 1"]
 _EXPIRATION_COLS = ["Expiration Date", "Expiration date", "Expiration Date 1"]
 _UNDERLIER_COLS = [
@@ -181,12 +182,18 @@ def _upfront(row: pd.Series) -> tuple[Optional[str], Optional[float]]:
     return "UFRO", total
 
 
+def _is_placeholder(value: str) -> bool:
+    digits = [c for c in value if c.isdigit()]
+    return len(digits) >= 5 and set(digits) == {"9"}
+
+
 def _package_key(row: pd.Series, event_ts: datetime) -> Optional[str]:
     """Link legs of the same SDR package; None if not a package print."""
     if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
         return None
     price = _first(row, _PACKAGE_PRICE_COLS)
-    if price is not None:
+    # all-9s is the CFTC "unknown" placeholder: shared by unrelated packages, so not a link
+    if price is not None and not _is_placeholder(str(price)):
         return f"pkg:{str(price).strip()}"
     # Packaged rows sometimes omit price; keep same-timestamp packaged legs together.
     return f"pkg:noprice:{event_ts.astimezone(timezone.utc).isoformat()}"

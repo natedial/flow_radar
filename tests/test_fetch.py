@@ -78,3 +78,36 @@ def test_load_window_picks_up_cached_later_files_without_downloading(tmp_path) -
     _, loaded, skipped = load_window(d22, lookback=1, cache_dir=tmp_path, client=client)
     assert loaded == [d22, d23]
     assert skipped == []
+
+
+def test_load_window_treats_s3_403_as_missing(tmp_path) -> None:
+    # DTCC's S3 bucket answers 403 Forbidden, not 404, for an unpublished file
+    d21, d22 = date(2026, 7, 21), date(2026, 7, 22)
+    present = {cumulative_rates_filename(d22): zip_bytes(d22, TINY_CSV)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, content=present[name]) if name in present else httpx.Response(403)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    _, loaded, skipped = load_window(d22, lookback=2, cache_dir=tmp_path, client=client)
+    assert loaded == [d22] and d21 in skipped
+    with pytest.raises(FileNotFoundError, match="2026-07-23"):
+        load_window(date(2026, 7, 23), lookback=1, cache_dir=tmp_path, client=client)
+
+
+def test_load_window_reads_weekend_files(tmp_path) -> None:
+    # DTCC publishes a file every calendar day; a Sunday file can carry Friday trades
+    fri, sun, mon = date(2026, 7, 17), date(2026, 7, 19), date(2026, 7, 20)
+    for day in (fri, sun, mon):
+        write_zip(tmp_path, day, f"Dissemination Identifier\n{day.isoformat()}\n".encode())
+    df, loaded, skipped = load_window(mon, lookback=2, cache_dir=tmp_path, client=_client({}))
+    assert loaded == [fri, sun, mon]
+    assert skipped == [date(2026, 7, 18)]
+    assert sorted(df["Dissemination Identifier"]) == ["2026-07-17", "2026-07-19", "2026-07-20"]
+
+
+def test_window_days_spans_calendar_days() -> None:
+    from flow_radar.fetch.dtcc import window_days
+
+    assert window_days(date(2026, 7, 20), 2) == [date(2026, 7, d) for d in (17, 18, 19, 20)]

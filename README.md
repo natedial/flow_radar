@@ -28,12 +28,12 @@ flow-radar run --date 2026-07-22 \
 
 ## How it works
 
-1. **Load a window.** Download (or read from cache) DTCC `CFTC_CUMULATIVE_RATES_YYYY_MM_DD.zip` for the `--lookback` weekdays ending at the file date. A missing earlier file is skipped and reported; a missing target file is an error. Any later file already in the cache is also read, so a re-run never loses a later amendment. Every column, including the 19-digit identifiers, is read as text.
-2. **Resolve lifecycle.** Reports are chained by `Original Dissemination Identifier`. A correction or amendment replaces the trade's terms (filling any field it omits from the earlier report); an error report cancels the trade; a termination, novation, exercise or clearing event is noted on the trade but never erases it or counts as flow. Lifecycle reports on trades outside the window are dropped and counted.
-3. **Normalize.** Keep USD vanilla SOFR fixed/float swaps with a fixed rate in a sane band. Record exact dates, forward start, upfronts, package fields, capped-notional flags, cleared/block/platform.
+1. **Load a window.** Download (or read from cache) DTCC `CFTC_CUMULATIVE_RATES_YYYY_MM_DD.zip` for every calendar day from the first of the `--lookback` weekdays through the file date (DTCC also publishes weekend files, which can carry Friday trades and amendments). A missing earlier file is skipped and reported; a missing target file is an error. Any later file already in the cache is also read, so a re-run never loses a later amendment. Every column, including the 19-digit identifiers, is read as text.
+2. **Resolve lifecycle.** Reports are chained by `Original Dissemination Identifier`. A correction or amendment replaces the trade's terms (filling any field it omits from the earlier report); a correction also replaces the traded `notional`, while an amendment's new notional goes to `current_notional` only; an error report cancels the trade; a termination, novation, exercise or clearing event is noted on the trade but never erases it or counts as flow. Lifecycle reports on trades outside the window are dropped and counted.
+3. **Normalize.** Keep USD vanilla SOFR fixed/float swaps with a fixed rate in a sane band (on leg 1, or on leg 2 when leg 1 is floating). Record exact dates, forward start, upfronts, package fields, capped-notional flags, cleared/block/platform.
 4. **Match.** Packages of more than 20 legs (counted across consecutive seconds) are compressions or portfolio runs, not risk-taking flow: their legs are stored with `package_legs` set but never matched into structures, and the report counts them. Within an exact event timestamp, legs sharing an SDR package are matched fly → spread → outright by DV01 ratio (±15%). Inside a package any tenor may pair; outside one, only benchmark tenors with the same start date. Packages of 9–20 legs stay outrights.
 5. **Source the level** (see below) and DV01.
-6. **Write the store.** Every New York execution date in the window is rewritten atomically, empty days included. A validation report is printed with `--report` and always saved.
+6. **Write the store.** Every New York calendar date in the window is rewritten atomically, empty days and weekends included. A validation report is printed with `--report` and always saved.
 
 ## The store
 

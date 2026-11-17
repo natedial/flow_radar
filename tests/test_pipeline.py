@@ -90,10 +90,11 @@ def test_build_window_writes_partitions_and_report(tmp_path: Path, fixture_cache
     assert "4342889174000001401" in set(legs["leg_key"])
     assert "4345438573000001101" not in set(legs["leg_key"])
     assert (store / "reports" / "file_date=2026-07-22.txt").exists()
-    assert res.report.files_skipped == ["2026-07-16", "2026-07-17", "2026-07-20", "2026-07-21"]
-    # every window business day gets a partition, even when empty, and each leg
+    window = [f"2026-07-{d}" for d in range(16, 23)]
+    assert res.report.files_skipped == window[:-1]  # weekend files are part of the window
+    # every window calendar day gets a partition, even when empty, and each leg
     # sits in its New York execution date (the 07-22 file carries 07-21 trades)
-    for day in ["2026-07-16", "2026-07-17", "2026-07-20", "2026-07-21", "2026-07-22"]:
+    for day in window:
         assert (store / "legs" / f"date={day}" / "part.parquet").exists()
     for day in (D21, D22):
         executed = read_partition(store, "legs", day)["execution_ts"].dt.tz_convert("America/New_York").dt.date

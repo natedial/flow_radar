@@ -127,7 +127,11 @@ def resolve_lifecycle(df: pd.DataFrame) -> LifecycleResult:
     trades["status"] = ["cancelled" if k in cancelled else "active" for k in keys]
     trades["first_event_ts"] = first.loc[keys, EVENT_TS].values
     trades["first_execution_ts"] = first.loc[keys, EXEC_TS].values
-    trades["first_notional"] = first.loc[keys, NOTIONAL].values
+    # traded size: as first reported, unless a correction fixed it; a MODI never does
+    corrected = work[(work[ACTION] == "CORR") & work[NOTIONAL].notna()]
+    corrected = corrected.drop_duplicates("_root", keep="last").set_index("_root")[NOTIONAL]
+    original = pd.Series(first.loc[keys, NOTIONAL].values, index=keys)
+    trades["first_notional"] = corrected.reindex(keys).fillna(original).values
     trades["terminated_ts"] = term_rows[EVENT_TS].reindex(keys).values
     trades["termination_event"] = term_rows[EVENT].reindex(keys).values
     trades = trades.drop(columns=["_state"], errors="ignore").reset_index(drop=True)

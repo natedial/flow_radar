@@ -37,6 +37,16 @@ def business_days_ending(day: date, n: int) -> list[date]:
     return sorted(out)
 
 
+def window_days(day: date, lookback: int) -> list[date]:
+    """Every calendar day from the first of the `lookback` weekdays ending at `day` through `day`.
+
+    DTCC publishes a file for every calendar day, weekends included, and a
+    weekend file can carry Friday trades and amendments.
+    """
+    start = business_days_ending(day, lookback)[0]
+    return [start + timedelta(days=i) for i in range((day - start).days + 1)]
+
+
 def download_rates_zip(
     day: date,
     cache_dir: Path | None = None,
@@ -53,7 +63,8 @@ def download_rates_zip(
     client = client or httpx.Client(timeout=120.0, follow_redirects=True)
     try:
         resp = client.get(url)
-        if resp.status_code == 404:
+        # the S3 bucket denies listing, so an unpublished file is 403, not 404
+        if resp.status_code in (403, 404):
             raise FileNotFoundError(f"No DTCC rates file for {day.isoformat()}: {url}")
         resp.raise_for_status()
         dest.write_bytes(resp.content)
@@ -108,12 +119,12 @@ def load_window(
     cache_dir: Path | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[pd.DataFrame, list[date], list[date]]:
-    """Load the files for the `lookback` weekdays ending at `day`.
+    """Load the files for every calendar day of the window ending at `day` (see window_days).
 
     Returns (frame, file dates loaded, file dates skipped). A missing file for
     `day` raises FileNotFoundError; a missing earlier file is skipped. Files
-    already cached for the next `lookback` weekdays after `day` are also
-    loaded (never downloaded) so later amendments are not lost on a re-run.
+    already cached for the calendar days up to `lookback` weekdays after `day`
+    are also loaded (never downloaded) so later amendments are not lost on a re-run.
     Rows repeated across files are kept once, from the earliest file.
     """
     cache = cache_dir or default_cache_dir()
@@ -121,7 +132,7 @@ def load_window(
     skipped: list[date] = []
     frames: list[pd.DataFrame] = []
 
-    for file_day in business_days_ending(day, lookback):
+    for file_day in window_days(day, lookback):
         try:
             path = download_rates_zip(file_day, cache_dir=cache, client=client)
         except FileNotFoundError:
@@ -132,11 +143,13 @@ def load_window(
         frames.append(load_rates_csv(path))
         loaded.append(file_day)
 
-    later = day
+    horizon = day
     for _ in range(lookback):
-        later += timedelta(days=1)
-        while later.weekday() >= 5:
-            later += timedelta(days=1)
+        horizon += timedelta(days=1)
+        while horizon.weekday() >= 5:
+            horizon += timedelta(days=1)
+    for offset in range(1, (horizon - day).days + 1):
+        later = day + timedelta(days=offset)
         path = cache / cumulative_rates_filename(later)
         if path.exists() and path.stat().st_size > 0:
             frames.append(load_rates_csv(path))
