@@ -15,6 +15,7 @@ _TYPE_ORDER = ("fly", "spread", "outright")
 _SOURCE_ORDER = (
     "package_price",
     "package_spread",
+    "package_spread_percent",
     "leg_rates",
     "fixed_rate",
     "unrecovered_upfront",

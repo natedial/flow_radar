@@ -66,6 +66,7 @@ Use `execution_ts` to cross-reference against a mid; `event_ts` is when the trad
 | Source | Meaning |
 |---|---|
 | `package_price` / `package_spread` | magnitude from the SDR package field, sign from the leg rates; used only when it agrees with the leg rates within 0.5bp |
+| `package_spread_percent` | a decimal package spread filed in percent (−0.028 meaning 2.8bp), which agrees with the leg rates once divided by 100 (within 0.5bp and 10%); sign from the leg rates |
 | `leg_rates` | computed from leg fixed rates (no usable package field, or the package field disagreed) |
 | `fixed_rate` | outright fixed rate |
 | `unrecovered_upfront` | a leg carries an upfront payment or the package price is a cash amount; no level (the coupon and cash amount are in `legs`) |
@@ -90,7 +91,7 @@ The package's own signed value is kept in `raw_package_value`. Package notation 
 - DV01 is a static table, not curve-built.
 - Capped notionals (a trailing `+`) are stored at the cap with `notional_capped = true`; treat their size and DV01 as floors.
 - Seasoned trades (effective before execution) are measured by remaining maturity from the execution date.
-- Package spreads often disagree with leg rates: some are reported in percent rather than decimal, and some measure a different spread (likely swap-spread packages whose Treasury legs are not in this file). Disagreeing package fields are not used and show in the report.
+- Many package spreads are filed in percent rather than decimal; these are read as percent when that agrees with the leg rates (`package_spread_percent`). Others measure a different spread (likely swap-spread packages whose Treasury legs are not in this file); those are not used and show in the report.
 
 ## Tests
 
