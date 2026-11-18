@@ -128,12 +128,14 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
 
     leg_level = _leg_level_bp(structure_type, rates)  # type: ignore[arg-type]
     candidate, source = package_candidate_bp(legs)
-    if not _agrees(candidate, leg_level) and abs(leg_level) >= AGREEMENT_BAND_BP:
+    if not _agrees(candidate, leg_level):
         percent = _percent_spread_bp(legs)
-        if (
-            _agrees(percent, leg_level)
-            and abs(abs(percent) - abs(leg_level)) <= PERCENT_RELATIVE_BAND * abs(leg_level)  # type: ignore[arg-type]
+        if percent is not None and _agrees(percent, leg_level) and (
+            abs(abs(percent) - abs(leg_level)) <= PERCENT_RELATIVE_BAND * abs(leg_level)
         ):
+            if abs(leg_level) < AGREEMENT_BAND_BP:
+                # confirmed, but too small to take the package magnitude: keep the leg level
+                return LevelResult(leg_level, LevelSource.LEG_RATES, raw, True)
             candidate, source = percent, LevelSource.PACKAGE_SPREAD_PERCENT
     if candidate is None:
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, None)

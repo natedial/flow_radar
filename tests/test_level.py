@@ -183,3 +183,5 @@ def test_percent_reading_does_not_remove_a_near_zero_leg_level() -> None:
     r = source_level(StructureType.SPREAD, legs)
     assert r.source is LevelSource.LEG_RATES
     assert r.level == pytest.approx(0.3)
+    # the percent reading still confirms it, so the report counts it as agreeing
+    assert r.package_agrees is True
