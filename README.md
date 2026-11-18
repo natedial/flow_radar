@@ -33,7 +33,7 @@ flow-radar run --date 2026-07-22 \
 3. **Normalize.** Keep USD vanilla SOFR fixed/float swaps with a fixed rate in a sane band (on leg 1, or on leg 2 when leg 1 is floating). Record exact dates, forward start, upfronts, package fields, capped-notional flags, cleared/block/platform.
 4. **Match.** Packages of more than 20 legs (counted across consecutive seconds) are compressions or portfolio runs, not risk-taking flow: their legs are stored with `package_legs` set but never matched into structures, and the report counts them. Within an exact event timestamp, legs sharing an SDR package are matched fly → spread → outright by DV01 ratio (±15%). Inside a package any tenor may pair; outside one, only benchmark tenors with the same start date. Packages of 9–20 legs stay outrights.
 5. **Source the level** (see below) and DV01.
-6. **Write the store.** Every New York calendar date in the window is rewritten atomically, empty days and weekends included. A validation report is printed with `--report` and always saved.
+6. **Write the store.** Every New York calendar date in the window is rewritten atomically, empty days and weekends included, along with that date's manifest. A validation report is printed with `--report` and always saved.
 
 ## The store
 
@@ -41,6 +41,7 @@ flow-radar run --date 2026-07-22 \
 data/legs/date=YYYY-MM-DD/part.parquet
 data/structures/date=YYYY-MM-DD/part.parquet
 data/reports/file_date=YYYY-MM-DD.txt
+data/manifest/date=YYYY-MM-DD.json
 ```
 
 The partition date is the execution date in New York. Re-running gives the same result from the same cached files.
@@ -75,9 +76,20 @@ Use `execution_ts` to cross-reference against a mid; `event_ts` is when the trad
 
 The package's own signed value is kept in `raw_package_value`. Package notation codes follow the CFTC Parts 43/45 Technical Specification v3.3: `1` monetary amount, `3` decimal, `4` basis points.
 
+## The manifest
+
+One small JSON file per New York date, for an agent to read without opening Parquet. Rebuild one with `flow-radar manifest --date YYYY-MM-DD`.
+
+- `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, and `roll`.
+- `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01` is the part of each point's DV01 that comes from rolls.
+- `roll`: a two-leg spread whose legs end within a year of each other (a seasoned 30y against a new 30y, say). The legs largely offset, so rolls are tagged, never dropped.
+- `counts`: structures by type, level sources, meaningful count, roll count, and the compression and cancelled legs left out.
+
+No side, sector or pressure judgement: the manifest only filters and totals the store. `schema_version` changes if the shape does.
+
 ## DV01 and the meaningful flag
 
-[`config/dv01_static.yaml`](config/dv01_static.yaml) holds DV01 in USD per bp per 1mm notional by maturity, interpolated linearly for any maturity. A forward start uses DV01(start + tenor) − DV01(start). `meaningful` is true when a structure's DV01 is at least `meaningful_cutoff_usd` (a placeholder of $50,000/bp).
+[`config/dv01_static.yaml`](config/dv01_static.yaml) holds DV01 in USD per bp per 1mm notional by maturity, interpolated linearly for any maturity. A forward start uses DV01(start + tenor) − DV01(start). `meaningful` is true when a structure's DV01 is at least `meaningful_cutoff_usd` ($200,000/bp).
 
 ## What this tool does not do
 

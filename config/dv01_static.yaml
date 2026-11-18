@@ -2,7 +2,7 @@
 # Interpolated linearly for any maturity (implicit 0 at 0y; last slope extended).
 # Forward starts: DV01(start + tenor) - DV01(start). Tune against your desk's risk.
 tolerance: 0.15
-meaningful_cutoff_usd: 50000
+meaningful_cutoff_usd: 200000
 dv01_usd_per_mm:
   0.25: 25
   0.5: 49

@@ -17,6 +17,7 @@ from flow_radar.fetch.dtcc import (
     default_cache_dir,
     load_window,
 )
+from flow_radar.manifest import build_manifest, write_manifest
 from flow_radar.lifecycle import resolve_lifecycle
 from flow_radar.matchers.registry import match_cluster
 from flow_radar.models import StructureHit, SwapLeg
@@ -100,6 +101,9 @@ def build_window(
         max_package_legs=MAX_PACKAGE_LEGS,
         meaningful_cutoff=dv01.meaningful_cutoff,
     )
+    for d in dates:
+        write_manifest(store_root, d, build_manifest(store_root, d, cutoff=dv01.meaningful_cutoff))
+
     reports = store_root / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     (reports / f"file_date={day.isoformat()}.txt").write_text(format_report(report))

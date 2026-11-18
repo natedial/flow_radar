@@ -234,3 +234,14 @@ def test_cli_missing_file_exits_cleanly(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 1
     assert "No DTCC rates file for 2026-07-22" in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_build_window_writes_a_manifest_per_rewritten_date(tmp_path: Path, fixture_cache: Path) -> None:
+    import json
+
+    store = tmp_path / "data"
+    build_window(D22, store_root=store, lookback=2, cache_dir=fixture_cache, client=_offline())
+    for day in ("2026-07-21", "2026-07-22"):
+        manifest = json.loads((store / "manifest" / f"date={day}.json").read_text())
+        assert manifest["date"] == day
+        assert manifest["meaningful_cutoff_usd"] == 200_000
