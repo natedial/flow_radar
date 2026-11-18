@@ -111,3 +111,20 @@ def test_window_days_spans_calendar_days() -> None:
     from flow_radar.fetch.dtcc import window_days
 
     assert window_days(date(2026, 7, 20), 2) == [date(2026, 7, d) for d in (17, 18, 19, 20)]
+
+
+def test_broken_cached_zip_is_downloaded_again(tmp_path) -> None:
+    d22 = date(2026, 7, 22)
+    (tmp_path / cumulative_rates_filename(d22)).write_bytes(b"PK\x03\x04 truncated")
+    client = _client({cumulative_rates_filename(d22): zip_bytes(d22, TINY_CSV)})
+    df, loaded, _ = load_window(d22, lookback=1, cache_dir=tmp_path, client=client)
+    assert loaded == [d22] and len(df) > 0
+
+
+
+def test_broken_later_cached_zip_is_ignored(tmp_path) -> None:
+    d22, d23 = date(2026, 7, 22), date(2026, 7, 23)
+    write_zip(tmp_path, d22, TINY_CSV)
+    (tmp_path / cumulative_rates_filename(d23)).write_bytes(b"PK\x03\x04 truncated")
+    _, loaded, _ = load_window(d22, lookback=1, cache_dir=tmp_path, client=_client({}))
+    assert loaded == [d22]
