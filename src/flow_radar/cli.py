@@ -41,9 +41,12 @@ def run_cmd(
         raise typer.BadParameter("Pass either --date or --latest, not both")
     if not latest and not date:
         raise typer.BadParameter("Provide --date YYYY-MM-DD or --latest")
-    day = resolve_latest_file_date(cache_dir=cache_dir) if latest else datetime.strptime(date, "%Y-%m-%d").date()
-
-    result = build_window(day, store_root=store, lookback=lookback, dv01_path=dv01, cache_dir=cache_dir)
+    try:
+        day = resolve_latest_file_date(cache_dir=cache_dir) if latest else datetime.strptime(date, "%Y-%m-%d").date()
+        result = build_window(day, store_root=store, lookback=lookback, dv01_path=dv01, cache_dir=cache_dir)
+    except FileNotFoundError as exc:
+        typer.echo(f"flow-radar: {exc}", err=True)
+        raise typer.Exit(1) from None
     typer.echo(f"Wrote {len(result.legs)} legs, {len(result.hits)} structures → {store}")
     if output is not None:
         todays = [h for h in result.hits if partition_date(h.execution_ts) == day]

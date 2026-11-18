@@ -219,3 +219,18 @@ def test_package_over_twenty_legs_stored_but_not_matched(tmp_path: Path) -> None
     assert res.report.legs_in_large_packages == 21
     assert res.report.large_packages == 1
     assert "over 20 legs" in format_report(res.report)
+
+
+def test_cli_missing_file_exits_cleanly(tmp_path: Path, monkeypatch) -> None:
+    import flow_radar.pipeline as pipeline
+
+    real = pipeline.build_window
+    monkeypatch.setattr(
+        "flow_radar.cli.build_window", lambda day, **kw: real(day, **kw, client=_offline())
+    )
+    result = CliRunner().invoke(
+        app, ["run", "--date", "2026-07-22", "--store", str(tmp_path / "data"), "--cache-dir", str(tmp_path / "c")]
+    )
+    assert result.exit_code == 1
+    assert "No DTCC rates file for 2026-07-22" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)

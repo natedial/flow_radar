@@ -141,3 +141,47 @@ def test_missing_rate_unrecovered() -> None:
     legs[0] = make_leg(**{**legs[0].__dict__, "fixed_rate_pct": None})
     r = source_level(StructureType.SPREAD, legs)
     assert r.source is LevelSource.UNRECOVERED and r.level is None
+
+
+def test_percent_filed_package_spread_confirms_leg_level() -> None:
+    # -0.028 filed as decimal reads -280bp; it is -0.028%, i.e. 2.8bp
+    legs = spread((4.0, 4.028), pkg_spread=-0.028, pkg_spread_notation=3)
+    r = source_level(StructureType.SPREAD, legs)
+    assert r.source is LevelSource.PACKAGE_SPREAD_PERCENT
+    assert r.level == pytest.approx(2.8)
+    assert r.package_agrees is True
+    assert r.raw_package_value == -0.028
+
+
+def test_percent_filed_package_spread_over_three_bp_is_still_checked() -> None:
+    # 0.10 as decimal is 1000bp (outside the band), as percent 10bp
+    legs = fly((4.0, 4.10, 4.10), pkg_spread=0.10, pkg_spread_notation=3)
+    r = source_level(StructureType.FLY, legs)
+    assert r.source is LevelSource.PACKAGE_SPREAD_PERCENT
+    assert r.level == pytest.approx(10.0)
+
+
+def test_bp_notation_is_never_rescaled() -> None:
+    legs = spread((4.0, 4.10), pkg_spread=1000, pkg_spread_notation=4)
+    r = source_level(StructureType.SPREAD, legs)
+    assert r.source is LevelSource.LEG_RATES
+    assert r.package_agrees is None
+
+
+def test_percent_reading_needs_relative_agreement() -> None:
+    # 0.005 filed is 50bp as decimal; as percent 0.5bp, within 0.5bp of a 0.9bp
+    # leg level but nearly half of it: no confirmation
+    legs = spread((4.0, 4.009), pkg_spread=0.005, pkg_spread_notation=3)
+    r = source_level(StructureType.SPREAD, legs)
+    assert r.source is LevelSource.LEG_RATES
+
+
+def test_percent_reading_does_not_remove_a_near_zero_leg_level() -> None:
+    # 0.003 filed reads 30bp; as percent 0.3bp matches the 0.3bp legs, but under
+    # 0.5bp the percent reading adds nothing and must not cost the level
+    legs = spread((4.0, 4.003), pkg_spread=0.003, pkg_spread_notation=3)
+    r = source_level(StructureType.SPREAD, legs)
+    assert r.source is LevelSource.LEG_RATES
+    assert r.level == pytest.approx(0.3)
+    # the percent reading still confirms it, so the report counts it as agreeing
+    assert r.package_agrees is True

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import zipfile
 from datetime import date, timedelta
@@ -47,6 +48,14 @@ def window_days(day: date, lookback: int) -> list[date]:
     return [start + timedelta(days=i) for i in range((day - start).days + 1)]
 
 
+def _is_complete_zip(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return zf.testzip() is None
+    except zipfile.BadZipFile:
+        return False
+
+
 def download_rates_zip(
     day: date,
     cache_dir: Path | None = None,
@@ -56,7 +65,9 @@ def download_rates_zip(
     cache.mkdir(parents=True, exist_ok=True)
     dest = cache / cumulative_rates_filename(day)
     if dest.exists() and dest.stat().st_size > 0:
-        return dest
+        if _is_complete_zip(dest):
+            return dest
+        dest.unlink()  # truncated by an interrupted download: fetch it again
 
     url = cumulative_rates_url(day)
     own_client = client is None
@@ -67,7 +78,9 @@ def download_rates_zip(
         if resp.status_code in (403, 404):
             raise FileNotFoundError(f"No DTCC rates file for {day.isoformat()}: {url}")
         resp.raise_for_status()
-        dest.write_bytes(resp.content)
+        partial = dest.with_suffix(".part")
+        partial.write_bytes(resp.content)
+        os.replace(partial, dest)  # atomic: a crash never leaves a half-written zip
     finally:
         if own_client:
             client.close()
@@ -151,7 +164,7 @@ def load_window(
     for offset in range(1, (horizon - day).days + 1):
         later = day + timedelta(days=offset)
         path = cache / cumulative_rates_filename(later)
-        if path.exists() and path.stat().st_size > 0:
+        if path.exists() and path.stat().st_size > 0 and _is_complete_zip(path):
             frames.append(load_rates_csv(path))
             loaded.append(later)
 

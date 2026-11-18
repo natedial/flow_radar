@@ -13,6 +13,11 @@ The same spec allows all-9s placeholders when the value is unknown
 ("9.9999999999" for decimal, "99999" for basis points); PACKAGE_BAND_BP
 rejects them along with other implausible values.
 
+Many filers put a decimal-notation package spread in percent (-0.028 meaning
+-0.028%, i.e. 2.8bp, which reads as 280bp). A decimal spread that disagrees as
+filed but agrees with the leg rates once divided by 100 is used with source
+PACKAGE_SPREAD_PERCENT. Basis-point notation is never rescaled.
+
 The level is always in LEVEL_CONVENTION. A package field supplies only the
 magnitude, and only when it agrees with the leg rates; the sign always comes
 from the leg rates, because the package's own sign may encode side, which is
@@ -30,6 +35,9 @@ from flow_radar.models import LevelSource, StructureType, SwapLeg
 LEVEL_CONVENTION = "spread=long-short; fly=2*belly-wings; bp"
 PACKAGE_BAND_BP = 300.0
 AGREEMENT_BAND_BP = 0.5
+# a percent reading must also be this close in relative terms, so tiny values
+# near zero cannot "agree" by both being small
+PERCENT_RELATIVE_BAND = 0.10
 
 NOTATION_MONETARY = 1
 NOTATION_DECIMAL = 3
@@ -79,6 +87,19 @@ def package_candidate_bp(legs: Sequence[SwapLeg]) -> tuple[Optional[float], Opti
     return value, source
 
 
+def _percent_spread_bp(legs: Sequence[SwapLeg]) -> Optional[float]:
+    """A decimal-notation package spread read as percent, in bp, if in band."""
+    spread = _shared([leg.package_spread for leg in legs])
+    if spread is None or _shared([leg.package_spread_notation for leg in legs]) != NOTATION_DECIMAL:
+        return None
+    value = spread * 100
+    return value if abs(value) <= PACKAGE_BAND_BP else None
+
+
+def _agrees(candidate: Optional[float], leg_level: float) -> bool:
+    return candidate is not None and abs(abs(candidate) - abs(leg_level)) <= AGREEMENT_BAND_BP
+
+
 def _leg_level_bp(structure_type: StructureType, rates: Sequence[float]) -> float:
     if structure_type is StructureType.SPREAD:
         short, long = rates
@@ -107,10 +128,19 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
 
     leg_level = _leg_level_bp(structure_type, rates)  # type: ignore[arg-type]
     candidate, source = package_candidate_bp(legs)
+    if not _agrees(candidate, leg_level):
+        percent = _percent_spread_bp(legs)
+        if percent is not None and _agrees(percent, leg_level) and (
+            abs(abs(percent) - abs(leg_level)) <= PERCENT_RELATIVE_BAND * abs(leg_level)
+        ):
+            if abs(leg_level) < AGREEMENT_BAND_BP:
+                # confirmed, but too small to take the package magnitude: keep the leg level
+                return LevelResult(leg_level, LevelSource.LEG_RATES, raw, True)
+            candidate, source = percent, LevelSource.PACKAGE_SPREAD_PERCENT
     if candidate is None:
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, None)
 
-    if abs(abs(candidate) - abs(leg_level)) > AGREEMENT_BAND_BP:
+    if not _agrees(candidate, leg_level):
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, False)
     if abs(leg_level) < AGREEMENT_BAND_BP:
         return LevelResult(None, LevelSource.UNRECOVERED_SIGN, raw, True)

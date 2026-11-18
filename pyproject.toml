@@ -31,3 +31,7 @@ packages = ["src/flow_radar"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+# ship the DV01 table so a non-editable install finds it (pipeline.default_dv01_path)
+[tool.hatch.build.targets.wheel.force-include]
+"config/dv01_static.yaml" = "flow_radar/data/dv01_static.yaml"
