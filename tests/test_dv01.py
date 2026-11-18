@@ -28,7 +28,7 @@ def test_leg_dv01_spot_and_forward(dv01) -> None:
 
 
 def test_cutoff_and_tolerance_loaded(dv01) -> None:
-    assert dv01.meaningful_cutoff == 50_000
+    assert dv01.meaningful_cutoff == 200_000
     assert dv01.tolerance == 0.15
 
 

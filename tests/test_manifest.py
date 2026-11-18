@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import httpx
+import pytest
+
+from conftest import FIXTURE_CSV, make_leg, write_zip
+from flow_radar.manifest import TENOR_POINTS, build_manifest, manifest_path, tenor_point, write_manifest
+from flow_radar.pipeline import build_window
+from flow_radar.store import legs_frame, partition_date, read_partition, structures_frame, write_partitions
+
+D21, D22 = date(2026, 7, 21), date(2026, 7, 22)
+
+
+def _offline() -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404)))
+
+
+@pytest.fixture
+def fixture_store(tmp_path: Path) -> Path:
+    cache, store = tmp_path / "cache", tmp_path / "data"
+    write_zip(cache, D22, FIXTURE_CSV.read_bytes())
+    build_window(D22, store_root=store, lookback=1, cache_dir=cache, client=_offline())
+    return store
+
+
+def _legs_only_store(tmp_path: Path, legs) -> Path:
+    store = tmp_path / "data"
+    lf = legs_frame(legs, {})
+    write_partitions(store, "legs", lf, [D21], lf["execution_ts"].map(partition_date))  # make_leg trades on 07-21
+    sf = structures_frame([])
+    write_partitions(store, "structures", sf, [D21], sf["execution_ts"].map(partition_date))
+    return store
+
+
+def _point(manifest: dict, tenor: str) -> dict:
+    (point,) = [p for p in manifest["risk_by_tenor"]["points"] if p["tenor"] == tenor]
+    return point
+
+
+def test_tenor_grid() -> None:
+    assert TENOR_POINTS[0] == "<1y" and TENOR_POINTS[-1] == "50y"
+    assert tenor_point(0.5) == "<1y"
+    assert tenor_point(6.0) == "6y"
+    assert tenor_point(7.3) == "7y"
+    assert tenor_point(11.0) == "10y"  # ties go to the shorter point
+    assert tenor_point(13.4) == "12y"
+    assert tenor_point(13.6) == "15y"
+    assert tenor_point(60.0) == "50y"
+
+
+def test_manifest_from_fixture_store(fixture_store: Path) -> None:
+    m = build_manifest(fixture_store, D22, cutoff=10_000)
+    assert m["schema_version"] == 1
+    assert m["date"] == "2026-07-22"
+    assert m["meaningful_cutoff_usd"] == 10_000
+
+    rows = m["meaningful_structures"]
+    assert rows, "fixture has structures over $10k/bp"
+    dv01s = [r["dv01"] for r in rows]
+    assert dv01s == sorted(dv01s, reverse=True) and min(dv01s) >= 10_000
+    assert "5y10y30y Fly 56mm -4.3" in {r["label"] for r in rows}
+    stored = set(read_partition(fixture_store, "structures", D22)["structure_key"])
+    assert {r["structure_key"] for r in rows} <= stored
+    assert {"label", "structure_type", "tenors", "size_mm", "dv01", "level", "level_source",
+            "confidence", "execution_ts", "structure_key", "upfront_legs"} <= set(rows[0])
+
+    risk = m["risk_by_tenor"]
+    assert risk["dates"] == ["2026-07-16", "2026-07-17", "2026-07-20", "2026-07-21", "2026-07-22"]
+    legs = read_partition(fixture_store, "legs", D22)
+    counted = legs[(legs["status"] == "active") & ~(legs["package_legs"].fillna(0) > 20)]
+    assert sum(p["dv01"][-1] for p in risk["points"]) == pytest.approx(counted["dv01"].sum())
+    assert sum(p["legs"][-1] for p in risk["points"]) == len(counted)
+    # earlier days have no partition in a one-day store: unknown, not zero
+    assert all(p["dv01"][0] is None for p in risk["points"])
+    for p in risk["points"]:
+        assert p["meaningful_dv01"][-1] <= p["dv01"][-1] + 1e-6
+
+    assert m["counts"]["structures"]["fly"] >= 1
+    assert sum(m["counts"]["level_sources"].values()) == sum(m["counts"]["structures"].values())
+
+
+def test_forward_start_lands_at_its_end_date(tmp_path: Path) -> None:
+    fwd = make_leg(leg_key="F", tenor_years=5.0, tenor_label="5y", forward_start_years=1.0, dv01=43_500.0)
+    m = build_manifest(_legs_only_store(tmp_path, [fwd]), D21, cutoff=200_000)
+    assert _point(m, "6y")["dv01"][-1] == pytest.approx(43_500.0)
+    assert _point(m, "5y")["dv01"][-1] == 0
+
+
+def test_compressions_and_cancelled_left_out_and_counted(tmp_path: Path) -> None:
+    legs = [
+        make_leg(leg_key="A", dv01=8_500.0),
+        make_leg(leg_key="C", dv01=8_500.0, status="cancelled"),
+        *[make_leg(leg_key=f"K{i}", dv01=1_000.0, package_key="pkg:x", package_legs=21) for i in range(21)],
+    ]
+    m = build_manifest(_legs_only_store(tmp_path, legs), D21, cutoff=200_000)
+    assert _point(m, "10y")["dv01"][-1] == pytest.approx(8_500.0)
+    assert m["counts"]["excluded"] == {"compression_legs": 21, "cancelled_legs": 1}
+
+
+def test_write_manifest_is_json_at_its_path(tmp_path: Path, fixture_store: Path) -> None:
+    m = build_manifest(fixture_store, D22, cutoff=200_000)
+    path = write_manifest(fixture_store, D22, m)
+    assert path == manifest_path(fixture_store, D22) == fixture_store / "manifest" / "date=2026-07-22.json"
+    assert json.loads(path.read_text()) == m
+
+
+def test_cli_manifest_rebuilds_from_store(fixture_store: Path) -> None:
+    from typer.testing import CliRunner
+
+    from flow_radar.cli import app
+
+    manifest_path(fixture_store, D22).unlink()
+    result = CliRunner().invoke(app, ["manifest", "--date", "2026-07-22", "--store", str(fixture_store)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(manifest_path(fixture_store, D22).read_text())["date"] == "2026-07-22"
+    assert "meaningful" in result.output
+
+
+def test_cli_manifest_missing_partition_exits_cleanly(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from flow_radar.cli import app
+
+    result = CliRunner().invoke(app, ["manifest", "--date", "2026-07-22", "--store", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "No store partition for 2026-07-22" in result.output
