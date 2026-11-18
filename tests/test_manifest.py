@@ -128,3 +128,40 @@ def test_cli_manifest_missing_partition_exits_cleanly(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["manifest", "--date", "2026-07-22", "--store", str(tmp_path)])
     assert result.exit_code == 1
     assert "No store partition for 2026-07-22" in result.output
+
+
+def _store_with_spreads(tmp_path: Path) -> Path:
+    from flow_radar.dv01.static import StaticTenorDv01
+    from flow_radar.matchers.build import build_hit
+    from flow_radar.models import StructureType
+    from flow_radar.pipeline import default_dv01_path
+
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+
+    def leg(key: str, years: float, label: str) -> object:
+        return make_leg(leg_key=key, tenor_years=years, tenor_label=label, notional_mm=250,
+                        dv01=dv01.leg_dv01(250_000_000, years))
+
+    roll = build_hit(StructureType.SPREAD, [leg("R1", 29.7, "29.7y"), leg("R2", 30.0, "30y")], dv01)
+    curve = build_hit(StructureType.SPREAD, [leg("C1", 2.0, "2y"), leg("C2", 10.0, "10y")], dv01)
+    hits = [roll, curve]
+    legs = [l for h in hits for l in h.legs]
+    store = tmp_path / "data"
+    lf = legs_frame(legs, {l.leg_key: h.structure_key for h in hits for l in h.legs})
+    write_partitions(store, "legs", lf, [D21], lf["execution_ts"].map(partition_date))
+    sf = structures_frame(hits)
+    write_partitions(store, "structures", sf, [D21], sf["execution_ts"].map(partition_date))
+    return store
+
+
+
+
+def test_roll_spread_tagged_in_structures_tenor_totals_and_counts(tmp_path: Path) -> None:
+    m = build_manifest(_store_with_spreads(tmp_path), D21, cutoff=1_000)
+    by_label = {r["label"].split()[0]: r for r in m["meaningful_structures"]}
+    assert by_label["29.7s30s"]["roll"] is True
+    assert by_label["2s10s"]["roll"] is False
+    thirty = _point(m, "30y")
+    assert thirty["roll_dv01"][-1] == pytest.approx(thirty["dv01"][-1])  # both roll legs land at 30y
+    assert _point(m, "10y")["roll_dv01"][-1] == 0
+    assert m["counts"]["rolls"] == 1

@@ -80,9 +80,10 @@ The package's own signed value is kept in `raw_package_value`. Package notation 
 
 One small JSON file per New York date, for an agent to read without opening Parquet. Rebuild one with `flow-radar manifest --date YYYY-MM-DD`.
 
-- `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key` and how many legs carry an upfront.
-- `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out.
-- `counts`: structures by type, level sources, meaningful count, and the compression and cancelled legs left out.
+- `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, and `roll`.
+- `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01` is the part of each point's DV01 that comes from rolls.
+- `roll`: a two-leg spread whose legs end within a year of each other (a seasoned 30y against a new 30y, say). The legs largely offset, so rolls are tagged, never dropped.
+- `counts`: structures by type, level sources, meaningful count, roll count, and the compression and cancelled legs left out.
 
 No side, sector or pressure judgement: the manifest only filters and totals the store. `schema_version` changes if the shape does.
 

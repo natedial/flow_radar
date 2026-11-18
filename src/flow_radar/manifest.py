@@ -5,6 +5,10 @@ It is a filter and roll-up of the store, nothing more: no side, sector,
 principal-component or pressure judgement. DV01 is gross (the public file
 carries no side), and each leg's DV01 is placed at its end date, so a 1y5y
 forward counts at 6y.
+
+A roll is a two-leg spread whose legs end within ROLL_MAX_GAP_YEARS of each
+other (a seasoned 30y against a new 30y, say). Its legs largely offset, so it
+is tagged, never dropped: the agent decides what to make of it.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from flow_radar.store import read_partition
 
 SCHEMA_VERSION = 1
 HISTORY_DAYS = 5
+ROLL_MAX_GAP_YEARS = 1.0
 
 _GRID_YEARS: tuple[float, ...] = (*range(1, 11), 12, 15, 20, 25, 30, 40, 50)
 TENOR_POINTS: tuple[str, ...] = ("<1y", *(f"{y}y" for y in _GRID_YEARS))
@@ -55,18 +60,38 @@ def _counted_legs(legs: pd.DataFrame) -> pd.DataFrame:
     return legs[(legs["status"] == "active") & ~compressed]
 
 
-def _risk_for_day(legs: Optional[pd.DataFrame], meaningful_keys: set[str]) -> Optional[dict[str, dict[str, float]]]:
+def _end_years(legs: pd.DataFrame) -> pd.Series:
+    return legs["tenor_years"] + legs["forward_start_years"].fillna(0.0)
+
+
+def roll_keys(legs: pd.DataFrame) -> set[str]:
+    """Structure keys of two-leg spreads whose legs end within ROLL_MAX_GAP_YEARS."""
+    matched = legs[legs["structure_key"].notna()]
+    ends = _end_years(matched).groupby(matched["structure_key"])
+    spans = ends.max() - ends.min()
+    sizes = ends.size()
+    return set(spans[(sizes == 2) & (spans <= ROLL_MAX_GAP_YEARS)].index)
+
+
+_FIELDS = ("dv01", "legs", "meaningful_dv01", "roll_dv01")
+
+
+def _risk_for_day(
+    legs: Optional[pd.DataFrame], meaningful_keys: set[str]
+) -> Optional[dict[str, dict[str, float]]]:
     if legs is None:
         return None
     counted = _counted_legs(legs)
-    out = {t: {"dv01": 0.0, "legs": 0, "meaningful_dv01": 0.0} for t in TENOR_POINTS}
-    end_years = counted["tenor_years"] + counted["forward_start_years"].fillna(0.0)
-    for years, dv01, key in zip(end_years, counted["dv01"].fillna(0.0), counted["structure_key"]):
+    rolls = roll_keys(counted)
+    out = {t: {f: 0.0 for f in _FIELDS} for t in TENOR_POINTS}
+    for years, dv01, key in zip(_end_years(counted), counted["dv01"].fillna(0.0), counted["structure_key"]):
         cell = out[tenor_point(float(years))]
         cell["dv01"] += float(dv01)
         cell["legs"] += 1
         if isinstance(key, str) and key in meaningful_keys:
             cell["meaningful_dv01"] += float(dv01)
+        if isinstance(key, str) and key in rolls:
+            cell["roll_dv01"] += float(dv01)
     return out
 
 
@@ -90,6 +115,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
     meaningful = active[active["dv01"] >= cutoff].sort_values(["dv01", "structure_key"], ascending=[False, True])
     upfront = legs["upfront_type"].notna() | (legs["package_price_notation"] == 1)
     upfront_legs = legs[upfront].groupby("structure_key").size()
+    rolls_today = roll_keys(_counted_legs(legs))
 
     rows = [
         {
@@ -104,6 +130,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "execution_ts": _clean(r.execution_ts),
             "structure_key": r.structure_key,
             "upfront_legs": int(upfront_legs.get(r.structure_key, 0)),
+            "roll": r.structure_key in rolls_today,
         }
         for r in meaningful.itertuples(index=False)
     ]
@@ -123,10 +150,11 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
 
     points = []
     for tenor in TENOR_POINTS:
-        point: dict[str, Any] = {"tenor": tenor, "dv01": [], "legs": [], "meaningful_dv01": []}
+        point: dict[str, Any] = {"tenor": tenor, **{f: [] for f in _FIELDS}}
         for risk in per_day:
-            for field in ("dv01", "legs", "meaningful_dv01"):
-                point[field].append(None if risk is None else round(risk[tenor][field], 2))
+            for field in _FIELDS:
+                value = None if risk is None else round(risk[tenor][field], 2)
+                point[field].append(int(value) if field == "legs" and value is not None else value)
         points.append(point)
 
     excluded_compression = int(((legs["status"] == "active") & (legs["package_legs"].fillna(0) > MAX_PACKAGE_LEGS)).sum())
@@ -141,6 +169,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "structures": {k: int(v) for k, v in active["structure_type"].value_counts().sort_index().items()},
             "level_sources": {k: int(v) for k, v in active["level_source"].value_counts().sort_index().items()},
             "meaningful": len(rows),
+            "rolls": len(rolls_today & set(active["structure_key"])),
             "excluded": {
                 "compression_legs": excluded_compression,
                 "cancelled_legs": int((legs["status"] == "cancelled").sum()),
