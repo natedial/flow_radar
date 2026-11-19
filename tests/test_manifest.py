@@ -165,3 +165,43 @@ def test_roll_spread_tagged_in_structures_tenor_totals_and_counts(tmp_path: Path
     assert thirty["roll_dv01"][-1] == pytest.approx(thirty["dv01"][-1])  # both roll legs land at 30y
     assert _point(m, "10y")["roll_dv01"][-1] == 0
     assert m["counts"]["rolls"] == 1
+
+
+def _store_with_outrights(tmp_path: Path, legs) -> Path:
+    from flow_radar.dv01.static import StaticTenorDv01
+    from flow_radar.matchers.build import build_hit
+    from flow_radar.models import StructureType
+    from flow_radar.pipeline import default_dv01_path
+
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+    hits = [build_hit(StructureType.OUTRIGHT, [leg], dv01) for leg in legs]
+    store = tmp_path / "data"
+    lf = legs_frame(legs, {h.legs[0].leg_key: h.structure_key for h in hits})
+    write_partitions(store, "legs", lf, [D21], lf["execution_ts"].map(partition_date))
+    sf = structures_frame(hits)
+    write_partitions(store, "structures", sf, [D21], sf["execution_ts"].map(partition_date))
+    return store
+
+
+def test_same_maturity_two_leg_package_tagged_as_switch(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from conftest import TS
+
+    def leg(key: str, rate: float, notional_mm: float, package_legs, seconds: int = 0) -> object:
+        return make_leg(leg_key=key, rate=rate, notional_mm=notional_mm, package_legs=package_legs,
+                        package_indicator=package_legs is not None, upfront_type="UFRO",
+                        dv01=notional_mm * 850.0, execution_ts=TS + timedelta(seconds=seconds))
+
+    legs = [
+        leg("S1", 4.61, 250, 2), leg("S2", 4.92, 250, 2),  # coupon switch: same dates, same size
+        leg("U1", 4.10, 250, 2, 1), leg("U2", 4.30, 100, 2, 1),  # same dates, different size: real risk
+        leg("O", 4.00, 250, None),                          # plain outright
+    ]
+    m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=1_000)
+    assert all(r["roll"] is False for r in m["meaningful_structures"])
+    assert sum(r["switch"] for r in m["meaningful_structures"]) == 2
+    assert m["counts"]["switches"] == 1
+    ten = _point(m, "10y")
+    assert ten["switch_dv01"][-1] == pytest.approx(2 * 250 * 850.0)
+    assert ten["dv01"][-1] == pytest.approx((250 * 4 + 100) * 850.0)
