@@ -9,6 +9,10 @@ forward counts at 6y.
 A roll is a two-leg spread whose legs end within ROLL_MAX_GAP_YEARS of each
 other (a seasoned 30y against a new 30y, say). Its legs largely offset, so it
 is tagged, never dropped: the agent decides what to make of it.
+
+A switch is a two-leg package of two outrights with the same dates and the
+same notional at different coupons (a coupon or off-market switch). Its legs
+net to about no rate risk, so it is tagged like a roll.
 """
 
 from __future__ import annotations
@@ -73,7 +77,18 @@ def roll_keys(legs: pd.DataFrame) -> set[str]:
     return set(spans[(sizes == 2) & (spans <= ROLL_MAX_GAP_YEARS)].index)
 
 
-_FIELDS = ("dv01", "legs", "meaningful_dv01", "roll_dv01")
+_SWITCH_MATCH = ["execution_ts", "effective_date", "expiration_date", "notional"]
+
+
+def switch_keys(legs: pd.DataFrame) -> set[str]:
+    """Structure keys of the two outrights in a same-dates, same-notional two-leg package."""
+    pkg = legs[(legs["package_legs"] == 2) & legs["structure_key"].notna()]
+    keys = pkg.groupby(_SWITCH_MATCH, dropna=False)["structure_key"]
+    paired = (keys.transform("size") == 2) & (keys.transform("nunique") == 2)
+    return set(pkg.loc[paired, "structure_key"])
+
+
+_FIELDS = ("dv01", "legs", "meaningful_dv01", "roll_dv01", "switch_dv01")
 
 
 def _risk_for_day(
@@ -82,7 +97,7 @@ def _risk_for_day(
     if legs is None:
         return None
     counted = _counted_legs(legs)
-    rolls = roll_keys(counted)
+    rolls, switches = roll_keys(counted), switch_keys(counted)
     out = {t: {f: 0.0 for f in _FIELDS} for t in TENOR_POINTS}
     for years, dv01, key in zip(_end_years(counted), counted["dv01"].fillna(0.0), counted["structure_key"]):
         cell = out[tenor_point(float(years))]
@@ -92,6 +107,8 @@ def _risk_for_day(
             cell["meaningful_dv01"] += float(dv01)
         if isinstance(key, str) and key in rolls:
             cell["roll_dv01"] += float(dv01)
+        if isinstance(key, str) and key in switches:
+            cell["switch_dv01"] += float(dv01)
     return out
 
 
@@ -116,6 +133,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
     upfront = legs["upfront_type"].notna() | (legs["package_price_notation"] == 1)
     upfront_legs = legs[upfront].groupby("structure_key").size()
     rolls_today = roll_keys(_counted_legs(legs))
+    switches_today = switch_keys(_counted_legs(legs))
 
     rows = [
         {
@@ -131,6 +149,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "structure_key": r.structure_key,
             "upfront_legs": int(upfront_legs.get(r.structure_key, 0)),
             "roll": r.structure_key in rolls_today,
+            "switch": r.structure_key in switches_today,
         }
         for r in meaningful.itertuples(index=False)
     ]
@@ -170,6 +189,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "level_sources": {k: int(v) for k, v in active["level_source"].value_counts().sort_index().items()},
             "meaningful": len(rows),
             "rolls": len(rolls_today & set(active["structure_key"])),
+            "switches": len(switches_today & set(active["structure_key"])) // 2,
             "excluded": {
                 "compression_legs": excluded_compression,
                 "cancelled_legs": int((legs["status"] == "cancelled").sum()),
