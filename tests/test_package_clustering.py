@@ -100,6 +100,17 @@ def test_size_packages_separates_same_key_far_apart_and_leaves_unlinked() -> Non
     assert sized == {"P1": 2, "P2": 2, "P3": 1, "P4": None}
 
 
+def test_size_packages_gives_each_package_its_own_stable_id() -> None:
+    from flow_radar.cluster import size_packages
+
+    legs = [_pkg_leg(1, "pkg:0", 0), _pkg_leg(2, "pkg:0", 0), _pkg_leg(3, "pkg:0", 600), _pkg_leg(4, None)]
+    ids = {leg.leg_key: leg.package_id for leg in size_packages(legs)}
+    assert ids["P1"] == ids["P2"] is not None
+    assert ids["P3"] not in (None, ids["P1"])  # same price key, different package
+    assert ids["P4"] is None
+    assert {leg.leg_key: leg.package_id for leg in size_packages(reversed(legs))} == ids
+
+
 def test_split_compressions_excludes_packages_over_twenty_legs() -> None:
     from flow_radar.cluster import MAX_PACKAGE_LEGS, size_packages, split_compressions
 

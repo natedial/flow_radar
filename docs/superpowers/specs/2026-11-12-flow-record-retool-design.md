@@ -131,7 +131,7 @@ data/structures/date=YYYY-MM-DD/part.parquet
 Each run rewrites the partitions in its window atomically — that is the upsert (see "What a day is").
 
 **`legs`** — one row per leg:
-`leg_key, dissemination_id, original_dissemination_id, status, action_type, event_type, execution_ts, event_ts, source_file_date, terminated_ts, termination_event, effective_date, expiration_date, tenor_years, tenor_label, forward_start_years, notional, current_notional, notional_capped, fixed_rate_pct, upfront_amount, upfront_type, dv01, package_indicator, package_price, package_price_notation, package_spread, package_spread_notation, package_legs, cleared, block, platform, underlier, structure_key`
+`leg_key, dissemination_id, original_dissemination_id, status, action_type, event_type, execution_ts, event_ts, source_file_date, terminated_ts, termination_event, effective_date, expiration_date, tenor_years, tenor_label, forward_start_years, notional, current_notional, notional_capped, fixed_rate_pct, upfront_amount, upfront_type, dv01, package_indicator, package_price, package_price_notation, package_spread, package_spread_notation, package_legs, package_id, cleared, block, platform, underlier, structure_key`
 
 **`structures`** — one row per structure:
 `structure_key, execution_ts, event_ts, structure_type, label, tenors, size_mm, dv01, meaningful, level, level_source, level_convention, raw_package_value, confidence, n_legs, leg_keys, status`

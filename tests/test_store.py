@@ -25,7 +25,7 @@ SPEC_LEG_COLUMNS = (
     "execution_ts, event_ts, source_file_date, terminated_ts, termination_event, effective_date, "
     "expiration_date, tenor_years, tenor_label, forward_start_years, notional, current_notional, "
     "notional_capped, fixed_rate_pct, upfront_amount, upfront_type, dv01, package_indicator, "
-    "package_price, package_price_notation, package_spread, package_spread_notation, package_legs, cleared, "
+    "package_price, package_price_notation, package_spread, package_spread_notation, package_legs, package_id, cleared, "
     "block, platform, underlier, structure_key"
 )
 SPEC_STRUCTURE_COLUMNS = (

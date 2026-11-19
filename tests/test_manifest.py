@@ -184,24 +184,31 @@ def _store_with_outrights(tmp_path: Path, legs) -> Path:
 
 
 def test_same_maturity_two_leg_package_tagged_as_switch(tmp_path: Path) -> None:
-    from datetime import timedelta
-
-    from conftest import TS
-
-    def leg(key: str, rate: float, notional_mm: float, package_legs, seconds: int = 0) -> object:
-        return make_leg(leg_key=key, rate=rate, notional_mm=notional_mm, package_legs=package_legs,
-                        package_indicator=package_legs is not None, upfront_type="UFRO",
-                        dv01=notional_mm * 850.0, execution_ts=TS + timedelta(seconds=seconds))
+    def leg(key: str, rate: float, notional_mm: float, package_id) -> object:
+        return make_leg(leg_key=key, rate=rate, notional_mm=notional_mm, package_id=package_id,
+                        package_legs=None if package_id is None else 2,
+                        package_indicator=package_id is not None, upfront_type="UFRO",
+                        dv01=notional_mm * 850.0)
 
     legs = [
-        leg("S1", 4.61, 250, 2), leg("S2", 4.92, 250, 2),  # coupon switch: same dates, same size
-        leg("U1", 4.10, 250, 2, 1), leg("U2", 4.30, 100, 2, 1),  # same dates, different size: real risk
-        leg("O", 4.00, 250, None),                          # plain outright
+        leg("S1", 4.61, 250, "A"), leg("S2", 4.92, 250, "A"),  # coupon switch: same dates, same size
+        leg("T1", 4.50, 250, "B"), leg("T2", 4.80, 250, "B"),  # another switch in the same second
+        leg("U1", 4.10, 250, "C"), leg("U2", 4.30, 100, "C"),  # same dates, different size: real risk
+        leg("O", 4.00, 250, None),                              # plain outright
     ]
     m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=1_000)
     assert all(r["roll"] is False for r in m["meaningful_structures"])
-    assert sum(r["switch"] for r in m["meaningful_structures"]) == 2
-    assert m["counts"]["switches"] == 1
+    assert sum(r["switch"] for r in m["meaningful_structures"]) == 4
+    assert m["counts"]["switches"] == 2
     ten = _point(m, "10y")
-    assert ten["switch_dv01"][-1] == pytest.approx(2 * 250 * 850.0)
-    assert ten["dv01"][-1] == pytest.approx((250 * 4 + 100) * 850.0)
+    assert ten["switch_dv01"][-1] == pytest.approx(4 * 250 * 850.0)
+    assert ten["dv01"][-1] == pytest.approx((250 * 6 + 100) * 850.0)
+
+
+def test_switches_found_in_partitions_written_before_package_id(tmp_path: Path) -> None:
+    from flow_radar.manifest import switch_keys
+
+    legs = [make_leg(leg_key=k, rate=r, package_legs=2, package_id="A", dv01=85_000.0) for k, r in (("S1", 4.6), ("S2", 4.9))]
+    store = _store_with_outrights(tmp_path, legs)
+    old = read_partition(store, "legs", D21).drop(columns="package_id")
+    assert len(switch_keys(old)) == 2

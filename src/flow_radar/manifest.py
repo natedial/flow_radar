@@ -12,7 +12,9 @@ is tagged, never dropped: the agent decides what to make of it.
 
 A switch is a two-leg package of two outrights with the same dates and the
 same notional at different coupons (a coupon or off-market switch). Its legs
-net to about no rate risk, so it is tagged like a roll.
+net to about no rate risk, so it is tagged like a roll. Packages are told
+apart by package_id; partitions written before that column existed fall back
+to matching on execution time, dates and notional.
 """
 
 from __future__ import annotations
@@ -77,14 +79,17 @@ def roll_keys(legs: pd.DataFrame) -> set[str]:
     return set(spans[(sizes == 2) & (spans <= ROLL_MAX_GAP_YEARS)].index)
 
 
-_SWITCH_MATCH = ["execution_ts", "effective_date", "expiration_date", "notional"]
+_SWITCH_SAME = ["effective_date", "expiration_date", "notional"]
 
 
 def switch_keys(legs: pd.DataFrame) -> set[str]:
     """Structure keys of the two outrights in a same-dates, same-notional two-leg package."""
     pkg = legs[(legs["package_legs"] == 2) & legs["structure_key"].notna()]
-    keys = pkg.groupby(_SWITCH_MATCH, dropna=False)["structure_key"]
-    paired = (keys.transform("size") == 2) & (keys.transform("nunique") == 2)
+    by = ["package_id"] if "package_id" in pkg.columns else ["execution_ts", *_SWITCH_SAME]
+    groups = pkg.groupby(by, dropna=True)
+    paired = (groups["structure_key"].transform("size") == 2) & (groups["structure_key"].transform("nunique") == 2)
+    for col in _SWITCH_SAME:
+        paired &= groups[col].transform("nunique") == 1
     return set(pkg.loc[paired, "structure_key"])
 
 
