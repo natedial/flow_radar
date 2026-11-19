@@ -46,11 +46,13 @@ data/manifest/date=YYYY-MM-DD.json
 
 The partition date is the execution date in New York. Re-running gives the same result from the same cached files.
 
-**`legs`**: one row per trade. `leg_key` (first report's dissemination id), `dissemination_id`, `original_dissemination_id`, `status` (`active`/`cancelled`), `action_type`, `event_type`, `execution_ts`, `event_ts` (first report), `source_file_date`, `terminated_ts`, `termination_event`, `effective_date`, `expiration_date`, `tenor_years`, `tenor_label`, `forward_start_years`, `notional` (USD, as first traded), `current_notional`, `notional_capped`, `fixed_rate_pct`, `upfront_amount`, `upfront_type`, `dv01` (USD/bp), `package_indicator`, `package_price`, `package_price_notation`, `package_spread`, `package_spread_notation`, `package_legs` (legs in its SDR package; packages over 20 are not matched), `cleared`, `block`, `platform`, `underlier`, `structure_key`.
+**`legs`**: one row per trade. `leg_key` (first report's dissemination id), `dissemination_id`, `original_dissemination_id`, `status` (`active`/`cancelled`), `action_type`, `event_type`, `execution_ts`, `event_ts` (first report), `source_file_date`, `terminated_ts`, `termination_event`, `effective_date`, `expiration_date`, `tenor_years`, `tenor_label`, `forward_start_years`, `notional` (USD, as first traded), `current_notional`, `notional_capped`, `fixed_rate_pct`, `upfront_amount`, `upfront_type`, `dv01` (USD/bp), `package_indicator`, `package_price`, `package_price_notation`, `package_spread`, `package_spread_notation`, `package_legs` (legs in its SDR package; packages over 20 are not matched), `package_id` (identity of that package), `cleared`, `block`, `platform`, `underlier`, `structure_key`.
 
 **`structures`**: one row per structure. `structure_key` (hash of sorted leg keys), `execution_ts`, `event_ts`, `structure_type`, `label`, `tenors`, `size_mm`, `dv01`, `meaningful`, `level`, `level_source`, `level_convention`, `raw_package_value`, `confidence`, `n_legs`, `leg_keys`, `status`.
 
 Use `execution_ts` to cross-reference against a mid; `event_ts` is when the trade was first published.
+
+The full contract for consumers, with every column's units, conventions and null cases, and when a partition can still change, is in [docs/store-contract.md](docs/store-contract.md).
 
 ## Labels and levels
 
@@ -83,7 +85,7 @@ One small JSON file per New York date, for an agent to read without opening Parq
 - `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, `roll` and `switch`.
 - `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01` and `switch_dv01` are the parts of each point's DV01 that come from rolls and switches.
 - `roll`: a two-leg spread whose legs end within a year of each other (a seasoned 30y against a new 30y, say). The legs largely offset, so rolls are tagged, never dropped.
-- `switch`: one of two outrights traded as a two-leg package with the same dates and notional at different coupons (a coupon switch). The pair nets to about no rate risk, so it is tagged the same way.
+- `switch`: one of two outrights traded in one package (`package_id`) with the same dates and notional at different coupons (a coupon switch). The pair nets to about no rate risk, so it is tagged the same way.
 - `counts`: structures by type, level sources, meaningful count, roll count, switch count (pairs), and the compression and cancelled legs left out.
 
 No side, sector or pressure judgement: the manifest only filters and totals the store. `schema_version` changes if the shape does.

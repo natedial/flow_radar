@@ -215,6 +215,8 @@ def test_package_over_twenty_legs_stored_but_not_matched(tmp_path: Path) -> None
     assert (legs.loc[[f"K{i:02d}" for i in range(21)], "package_legs"] == 21).all()
     assert legs.loc[[f"K{i:02d}" for i in range(21)], "structure_key"].isna().all()
     assert pd.isna(legs.loc["S", "package_legs"])
+    assert legs.loc[[f"K{i:02d}" for i in range(21)], "package_id"].nunique() == 1
+    assert pd.isna(legs.loc["S", "package_id"])
     assert read_partition(store, "structures", D22)["label"].tolist() == ["10y SFR 100mm 4.00"]
     assert res.report.legs_in_large_packages == 21
     assert res.report.large_packages == 1
