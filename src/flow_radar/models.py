@@ -71,6 +71,7 @@ class SwapLeg:
     underlier: str
     package_key: Optional[str] = None
     package_legs: Optional[int] = None  # legs in this leg's SDR package; None if not a package
+    package_id: Optional[str] = None    # identity of that package; None if not a package
 
     @property
     def notional_mm(self) -> float:

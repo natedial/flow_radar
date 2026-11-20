@@ -58,6 +58,7 @@ LEG_SCHEMA = pa.schema(
         ("package_spread", pa.float64()),
         ("package_spread_notation", pa.int64()),
         ("package_legs", pa.int64()),
+        ("package_id", pa.string()),
         ("cleared", pa.string()),
         ("block", pa.bool_()),
         ("platform", pa.string()),
