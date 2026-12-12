@@ -72,6 +72,7 @@ class SwapLeg:
     package_key: Optional[str] = None
     package_legs: Optional[int] = None  # legs in this leg's SDR package; None if not a package
     package_id: Optional[str] = None    # identity of that package; None if not a package
+    compression: bool = False           # True for >20-leg dumps or seasoned book consolidations
     embedded_option_type: Optional[str] = None
     prime_brokerage: bool = False
     post_priced: bool = False
@@ -99,11 +100,12 @@ class StructureHit:
     raw_package_value: Optional[float]
     package_agrees: Optional[bool]
     confidence: Confidence
-    legs: tuple[SwapLeg, ...]          # ascending tenor_years
+    legs: tuple[SwapLeg, ...]          # ascending end-maturity order
     execution_ts: datetime
     event_ts: datetime
     status: str = "active"
     swap_spread: bool = False
+    capped: bool = False
 
     @property
     def leg_keys(self) -> tuple[str, ...]:
