@@ -19,8 +19,12 @@ NEW_YORK = ZoneInfo("America/New_York")
 
 # DTCC / CFTC column names vary slightly across vintages; accept aliases.
 _NOTIONAL_COLS = ["Notional amount-Leg 1", "Notional Amount 1", "Notional amount 1"]
+_NOTIONAL_2_COLS = ["Notional amount-Leg 2", "Notional Amount 2", "Notional amount 2"]
 # Leg 1 first; some fixed/float swaps report leg 1 floating and the fixed rate on leg 2.
-_RATE_COLS = ["Fixed rate-Leg 1", "Fixed Rate 1", "Fixed rate 1", "Fixed rate-Leg 2", "Fixed Rate 2", "Fixed rate 2"]
+_RATE_LEG1_COLS = ["Fixed rate-Leg 1", "Fixed Rate 1", "Fixed rate 1"]
+_RATE_LEG2_COLS = ["Fixed rate-Leg 2", "Fixed Rate 2", "Fixed rate 2"]
+_RATE_COLS = _RATE_LEG1_COLS + _RATE_LEG2_COLS
+_SPREAD_COLS = ["Spread-Leg 1", "Spread-Leg 2", "Spread 1", "Spread 2"]
 _EFFECTIVE_COLS = ["Effective Date", "Effective date", "Effective Date 1"]
 _EXPIRATION_COLS = ["Expiration Date", "Expiration date", "Expiration Date 1"]
 _UNDERLIER_COLS = [
@@ -30,7 +34,9 @@ _UNDERLIER_COLS = [
     "Underlying identification",
     "Product name",
 ]
+_UPI_FISN_COLS = ["UPI FISN"]
 _CURRENCY_COLS = ["Notional currency-Leg 1", "Notional Currency 1", "Notional currency 1"]
+_CURRENCY_2_COLS = ["Notional currency-Leg 2", "Notional Currency 2", "Notional currency 2"]
 _PACKAGE_INDICATOR_COLS = ["Package indicator", "Package Indicator"]
 _PACKAGE_PRICE_COLS = ["Package transaction price", "Package Transaction Price"]
 _PACKAGE_PRICE_NOTATION_COLS = ["Package transaction price notation"]
@@ -41,16 +47,32 @@ _OTHER_AMOUNT_COLS = ["Other payment amount"]
 _CLEARED_COLS = ["Cleared"]
 _BLOCK_COLS = ["Block trade election indicator"]
 _PLATFORM_COLS = ["Platform identifier"]
+_OPTION_TYPE_COLS = ["Option Type"]
+_OPTION_STYLE_COLS = ["Option Style"]
+_FIRST_EXERCISE_COLS = ["First exercise date"]
+_OPTION_PREMIUM_COLS = ["Option Premium Amount"]
+_EMBEDDED_OPTION_COLS = ["Embedded Option type"]
+_NOTIONAL_SCHEDULE_COLS = [
+    "Notional amount in effect on associated effective date-Leg 1",
+    "Notional amount in effect on associated effective date-Leg 2",
+]
+_FIXED_PAY_FREQ_LEG1_COLS = ["Fixed rate payment frequency period-Leg 1"]
+_FIXED_PAY_FREQ_LEG2_COLS = ["Fixed rate payment frequency period-Leg 2"]
+_PRIME_BROKERAGE_COLS = ["Prime brokerage transaction indicator"]
+_POST_PRICED_COLS = ["Post-priced swap indicator"]
 
 BENCHMARK_TENORS = {"1y", "2y", "3y", "4y", "5y", "7y", "10y", "12y", "15y", "20y", "30y"}
 
 # Plain USD SOFR fixed/float OIS — exclude basis ("vs"), term, averages, ISR.
 _VANILLA_SOFR_RE = re.compile(r"^USD[- ]SOFR(?:[- ]OIS)?(?:[- ]COMPOUND)?$", re.I)
+_VANILLA_FISN = {"na/swap ois usd", "na/swap fxd flt usd"}
 _USD_RE = re.compile(r"^USD$|US DOLLAR", re.I)
 
 # After converting DTCC decimal -> percent.
 _RATE_PCT_MIN = -5.0
 _RATE_PCT_MAX = 15.0
+_ZERO_COUPON_MIN_YEARS = 1.25
+_NOTIONAL_LEG_DIFF_TOL = 0.01
 
 _YEAR_SNAP_DAYS = 21
 _SPOT_DAYS = 7
@@ -187,16 +209,86 @@ def _is_placeholder(value: str) -> bool:
     return len(digits) >= 5 and set(digits) == {"9"}
 
 
-def _package_key(row: pd.Series, event_ts: datetime) -> Optional[str]:
+def _canonical_number(value: Any) -> Optional[str]:
+    num = _parse_float(value)
+    if num is None:
+        return None
+    if num == 0.0:
+        num = 0.0
+    return f"{num:.10g}"
+
+
+def _has_nonzero_float_spread(row: pd.Series) -> bool:
+    for col in _SPREAD_COLS:
+        if col in row.index:
+            val = _parse_float(row[col])
+            if val is not None and abs(val) > 1e-9:
+                return True
+    return False
+
+
+def _is_amortizing(row: pd.Series) -> bool:
+    for col in _NOTIONAL_SCHEDULE_COLS:
+        if col in row.index:
+            raw = row[col]
+            if raw is None or pd.isna(raw):
+                continue
+            text = str(raw).strip()
+            if ";" not in text:
+                continue
+            vals = {v for part in text.split(";") if (v := _parse_float(part)) is not None}
+            if len(vals) > 1:
+                return True
+    return False
+
+
+def _is_option_or_cancellable(row: pd.Series) -> bool:
+    if (
+        _text(row, _OPTION_TYPE_COLS) is not None
+        or _text(row, _OPTION_STYLE_COLS) is not None
+        or _text(row, _FIRST_EXERCISE_COLS) is not None
+    ):
+        return True
+    prem = _parse_float(_first(row, _OPTION_PREMIUM_COLS))
+    if prem is not None and prem > 0:
+        return True
+    embedded = _text(row, _EMBEDDED_OPTION_COLS)
+    if embedded is not None and embedded.upper() == "CANC":
+        return True
+    return False
+
+
+def _is_zero_coupon(row: pd.Series, tenor_years: float) -> bool:
+    if tenor_years <= _ZERO_COUPON_MIN_YEARS:
+        return False
+    for cols in (_FIXED_PAY_FREQ_LEG1_COLS, _FIXED_PAY_FREQ_LEG2_COLS):
+        freq = _text(row, cols)
+        if freq is not None and freq.upper() in {"EXPI", "ADHO"}:
+            return True
+    return False
+
+
+def _package_key(row: pd.Series, execution_ts: datetime) -> Optional[str]:
     """Link legs of the same SDR package; None if not a package print."""
     if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
         return None
+    plat = _text(row, _PLATFORM_COLS) or ""
     price = _first(row, _PACKAGE_PRICE_COLS)
     # all-9s is the CFTC "unknown" placeholder: shared by unrelated packages, so not a link
     if price is not None and not _is_placeholder(str(price)):
-        return f"pkg:{str(price).strip()}"
-    # Packaged rows sometimes omit price; keep same-timestamp packaged legs together.
-    return f"pkg:noprice:{event_ts.astimezone(timezone.utc).isoformat()}"
+        canon = _canonical_number(price)
+        if canon is not None:
+            notation = _parse_notation(_first(row, _PACKAGE_PRICE_NOTATION_COLS))
+            return f"pkg:{plat}:p:{notation}:{canon}"
+    spread = _first(row, _PACKAGE_SPREAD_COLS)
+    if spread is not None and not _is_placeholder(str(spread)):
+        canon = _canonical_number(spread)
+        if canon is not None:
+            notation = _parse_notation(_first(row, _PACKAGE_SPREAD_NOTATION_COLS))
+            return f"pkg:{plat}:s:{notation}:{canon}"
+    # Packaged rows occasionally omit both price and spread; keep same-execution-time,
+    # same-platform packaged legs together.
+    return f"pkg:{plat}:noprice:{execution_ts.astimezone(timezone.utc).isoformat()}"
 
 
 def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
@@ -204,9 +296,26 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
     currency = _text(row, _CURRENCY_COLS)
     if currency is None or not _USD_RE.search(currency):
         return None, "not_usd"
+    currency2 = _text(row, _CURRENCY_2_COLS)
+    if currency2 is not None and not _USD_RE.search(currency2):
+        return None, "not_usd"
+
+    fisn = _text(row, _UPI_FISN_COLS)
+    if fisn is not None and fisn.lower() not in _VANILLA_FISN:
+        return None, "not_vanilla_sofr"
+
     underlier = _text(row, _UNDERLIER_COLS)
     if underlier is None or not _is_vanilla_sofr(underlier):
         return None, "not_vanilla_sofr"
+
+    if _is_option_or_cancellable(row):
+        return None, "option_or_cancellable"
+
+    if _has_nonzero_float_spread(row):
+        return None, "nonzero_float_spread"
+
+    if _is_amortizing(row):
+        return None, "amortizing"
 
     event_ts = _parse_timestamp(_first(row, ["first_event_ts", "Event timestamp"]))
     if event_ts is None:
@@ -221,6 +330,18 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
     current = _parse_float(raw_current)
     if current is None:
         current = notional
+    capped = _is_capped(raw_first) or _is_capped(raw_current)
+
+    raw_n2 = _first(row, _NOTIONAL_2_COLS)
+    notional2 = _parse_float(raw_n2)
+    if (
+        notional2 is not None
+        and notional2 > 0
+        and not capped
+        and not _is_capped(raw_n2)
+        and abs(current - notional2) / max(current, notional2) > _NOTIONAL_LEG_DIFF_TOL
+    ):
+        return None, "uneven_leg_notionals"
 
     effective = _parse_date(_first(row, _EFFECTIVE_COLS))
     expiration = _parse_date(_first(row, _EXPIRATION_COLS))
@@ -237,6 +358,9 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
     if 0 < gap <= _SPOT_DAYS:
         # spot start: measure the tenor from the effective date, as quoted
         tenor_years, tenor_label = tenor_from_days((expiration - effective).days)
+
+    if _is_zero_coupon(row, tenor_years):
+        return None, "zero_coupon"
 
     rate, rate_reject = _normalize_rate_pct(_parse_float(_first(row, _RATE_COLS)))
     if rate_reject is not None:
@@ -268,7 +392,7 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
         forward_start_years=forward_start_years,
         notional=notional,
         current_notional=current,
-        notional_capped=_is_capped(raw_first) or _is_capped(raw_current),
+        notional_capped=capped,
         fixed_rate_pct=rate,
         upfront_amount=upfront_amount,
         upfront_type=upfront_type,
@@ -282,7 +406,10 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
         block=_truthy(_first(row, _BLOCK_COLS)),
         platform=_text(row, _PLATFORM_COLS),
         underlier=underlier,
-        package_key=_package_key(row, event_ts),
+        package_key=_package_key(row, execution_ts),
+        embedded_option_type=_text(row, _EMBEDDED_OPTION_COLS),
+        prime_brokerage=_truthy(_first(row, _PRIME_BROKERAGE_COLS)),
+        post_priced=_truthy(_first(row, _POST_PRICED_COLS)),
     )
     return leg, None
 

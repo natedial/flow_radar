@@ -26,12 +26,12 @@ SPEC_LEG_COLUMNS = (
     "expiration_date, tenor_years, tenor_label, forward_start_years, notional, current_notional, "
     "notional_capped, fixed_rate_pct, upfront_amount, upfront_type, dv01, package_indicator, "
     "package_price, package_price_notation, package_spread, package_spread_notation, package_legs, package_id, cleared, "
-    "block, platform, underlier, structure_key"
+    "block, platform, underlier, embedded_option_type, prime_brokerage, post_priced, structure_key"
 )
 SPEC_STRUCTURE_COLUMNS = (
     "structure_key, execution_ts, event_ts, structure_type, label, tenors, size_mm, dv01, "
     "meaningful, level, level_source, level_convention, raw_package_value, confidence, n_legs, "
-    "leg_keys, status"
+    "leg_keys, swap_spread, status"
 )
 DAY = date(2026, 7, 22)
 

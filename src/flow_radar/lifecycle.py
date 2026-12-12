@@ -109,7 +109,8 @@ def resolve_lifecycle(df: pd.DataFrame) -> LifecycleResult:
     work = work[~work["_root"].isin(not_new)]
     root_rows = root_rows[is_new]
 
-    work = work.sort_values(["_root", EVENT_TS, ID], kind="stable")
+    work["_event_ts_sort"] = pd.to_datetime(work[EVENT_TS], utc=True, errors="coerce")
+    work = work.sort_values(["_root", "_event_ts_sort", ID], kind="stable")
 
     terms = work[work[ACTION].isin(TERMS_ACTIONS)]
     filled = terms.groupby("_root", sort=False).ffill()
@@ -134,7 +135,7 @@ def resolve_lifecycle(df: pd.DataFrame) -> LifecycleResult:
     trades["first_notional"] = corrected.reindex(keys).fillna(original).values
     trades["terminated_ts"] = term_rows[EVENT_TS].reindex(keys).values
     trades["termination_event"] = term_rows[EVENT].reindex(keys).values
-    trades = trades.drop(columns=["_state"], errors="ignore").reset_index(drop=True)
+    trades = trades.drop(columns=["_state", "_event_ts_sort"], errors="ignore").reset_index(drop=True)
 
     return LifecycleResult(
         trades=trades,

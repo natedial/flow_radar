@@ -37,6 +37,15 @@ def test_ratio_checks_unchanged(dv01) -> None:
     assert not dv01.ratios_match([100, 300, 100], [1, 2, 1])
 
 
+def test_ratio_checks_are_symmetric_and_calibrated(dv01) -> None:
+    # Symmetric fly slightly off on both wings: 95/200/105 -> error 0.10 <= 0.15
+    assert dv01.ratios_match([95, 200, 105], [1, 2, 1])
+    assert dv01.ratio_error([100, 114], [1, 1]) == pytest.approx(dv01.ratio_error([114, 100], [1, 1]))
+    # Spread near tolerance edge (14% mismatch) has ratio_error > tol/3 (0.05) -> MEDIUM confidence
+    assert dv01.ratios_match([100, 114], [1, 1])
+    assert dv01.ratio_error([100, 114], [1, 1]) > dv01.tolerance / 3
+
+
 def test_normalize_fills_leg_dv01(dv01, sdr_sample) -> None:
     legs = {l.leg_key: l for l in normalize_frame(resolve_lifecycle(sdr_sample).trades, dv01=dv01).legs}
     # 56mm spot 5y wing of the 16:00:47 fly

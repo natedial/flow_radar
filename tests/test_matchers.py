@@ -262,3 +262,157 @@ def test_upfront_outright_has_no_rate_in_label(config_dv01) -> None:
     hit = match_cluster([make_leg(notional_mm=10, rate=3.25, upfront_type="UFRO", upfront_amount=1.0, dv01=8_500.0)], config_dv01)[0]
     assert hit.label == "10y SFR 10mm"
     assert hit.level is None and hit.confidence is Confidence.MEDIUM
+
+
+def test_capped_notional_spread_and_fly_in_linked_package(config_dv01) -> None:
+    # 2y capped at 1100mm+ ($209k floor) vs uncapped 5y 650mm ($292.5k): matches & uses uncapped DV01
+    spread_legs = [
+        make_leg(leg_key="s2", tenor_label="2y", tenor_years=2.0, notional_mm=1100, notional_capped=True,
+                 rate=4.71, dv01=209_000.0, package_key="pkg:cap25", package_id="pkg-cap25", package_legs=2),
+        make_leg(leg_key="s5", tenor_label="5y", tenor_years=5.0, notional_mm=650, notional_capped=False,
+                 rate=4.54, dv01=292_500.0, package_key="pkg:cap25", package_id="pkg-cap25", package_legs=2),
+    ]
+    hits = match_cluster(spread_legs, config_dv01)
+    assert len(hits) == 1
+    assert hits[0].structure_type is StructureType.SPREAD
+    assert hits[0].dv01 == pytest.approx(292_500.0)
+    assert hits[0].meaningful is True
+    assert hits[0].confidence is Confidence.MEDIUM
+
+    # 3y/4y/5y fly where 4y belly is capped at 650mm+ ($237.25k floor) while wings are uncapped ~$138k each
+    fly_legs = [
+        make_leg(leg_key="f3", tenor_label="3y", tenor_years=3.0, notional_mm=490, rate=4.5981,
+                 dv01=137_200.0, package_key="pkg:capfly", package_id="pkg-capfly", package_legs=3,
+                 package_spread=-0.0002, package_spread_notation=3),
+        make_leg(leg_key="f4", tenor_label="4y", tenor_years=4.0, notional_mm=650, notional_capped=True, rate=4.5569,
+                 dv01=237_250.0, package_key="pkg:capfly", package_id="pkg-capfly", package_legs=3,
+                 package_spread=-0.0002, package_spread_notation=3),
+        make_leg(leg_key="f5", tenor_label="5y", tenor_years=5.0, notional_mm=310, rate=4.5356,
+                 dv01=139_500.0, package_key="pkg:capfly", package_id="pkg-capfly", package_legs=3,
+                 package_spread=-0.0002, package_spread_notation=3),
+    ]
+    fhits = match_cluster(fly_legs, config_dv01)
+    assert len(fhits) == 1
+    assert fhits[0].structure_type is StructureType.FLY
+    assert fhits[0].level == pytest.approx(-2.0)
+    assert fhits[0].confidence is Confidence.MEDIUM
+
+
+def test_same_tenor_imm_roll_and_forward_spread_match_in_package(config_dv01) -> None:
+    # 10y Dec IMM vs 3m10y Mar IMM roll inside a linked package
+    roll_legs = [
+        make_leg(leg_key="r1", tenor_label="10y", tenor_years=10.0, forward_start_years=0.0,
+                 effective_date=date(2026, 12, 16), expiration_date=date(2036, 12, 16),
+                 notional_mm=250, rate=4.60, dv01=212_500.0, package_key="pkg:imm", package_id="pkg-imm", package_legs=2),
+        make_leg(leg_key="r2", tenor_label="10y", tenor_years=10.0, forward_start_years=0.25,
+                 effective_date=date(2027, 3, 17), expiration_date=date(2037, 3, 17),
+                 notional_mm=250, rate=4.62, dv01=210_000.0, package_key="pkg:imm", package_id="pkg-imm", package_legs=2),
+    ]
+    hits = match_cluster(roll_legs, config_dv01)
+    assert len(hits) == 1
+    assert hits[0].structure_type is StructureType.SPREAD
+    assert hits[0].label == "10y/3m10y 250mm 2"
+
+    # Same dates (coupon switch) MUST NOT match as a spread
+    switch_legs = [
+        make_leg(leg_key="sw1", tenor_label="10y", tenor_years=10.0,
+                 effective_date=date(2026, 12, 16), expiration_date=date(2036, 12, 16),
+                 notional_mm=250, rate=4.25, dv01=212_500.0, package_key="pkg:sw", package_id="pkg-sw", package_legs=2),
+        make_leg(leg_key="sw2", tenor_label="10y", tenor_years=10.0,
+                 effective_date=date(2026, 12, 16), expiration_date=date(2036, 12, 16),
+                 notional_mm=250, rate=4.50, dv01=212_500.0, package_key="pkg:sw", package_id="pkg-sw", package_legs=2),
+    ]
+    assert [h.structure_type for h in match_cluster(switch_legs, config_dv01)] == [StructureType.OUTRIGHT, StructureType.OUTRIGHT]
+
+
+def test_weighted_3leg_fly_and_4leg_two_spreads(config_dv01) -> None:
+    # 4y/6y/7y weighted fly: w1=$20k + w3=$67k ≈ belly=$85k, package_spread agrees with 2*belly-wings
+    wfly = [
+        make_leg(leg_key="w1", tenor_label="4y", tenor_years=4.0, notional_mm=55, rate=4.55, dv01=20_075.0,
+                 package_key="pkg:wf", package_id="pkg-wf", package_legs=3, package_spread=-0.0295, package_spread_notation=3),
+        make_leg(leg_key="b", tenor_label="6y", tenor_years=6.0, notional_mm=160, rate=4.57, dv01=84_800.0,
+                 package_key="pkg:wf", package_id="pkg-wf", package_legs=3, package_spread=-0.0295, package_spread_notation=3),
+        make_leg(leg_key="w3", tenor_label="7y", tenor_years=7.0, notional_mm=110, rate=4.6195, dv01=67_100.0,
+                 package_key="pkg:wf", package_id="pkg-wf", package_legs=3, package_spread=-0.0295, package_spread_notation=3),
+    ]
+    whits = match_cluster(wfly, config_dv01)
+    assert len(whits) == 1
+    assert whits[0].structure_type is StructureType.FLY
+    assert whits[0].level == pytest.approx(-2.95)
+    assert whits[0].confidence is Confidence.MEDIUM
+
+    # 4-leg package: 2 clean spreads (prefer 2 spreads over 1 fly + 1 orphan outright)
+    box = [
+        make_leg(leg_key="a", tenor_label="1y", tenor_years=1.0, forward_start_years=3.0,
+                 effective_date=date(2029, 12, 16), expiration_date=date(2030, 12, 16),
+                 notional_mm=180, dv01=15_300.0, package_key="pkg:box", package_id="pkg-box", package_legs=4),
+        make_leg(leg_key="b", tenor_label="2y", tenor_years=2.0, forward_start_years=4.0,
+                 effective_date=date(2030, 12, 16), expiration_date=date(2032, 12, 16),
+                 notional_mm=190, dv01=31_324.0, package_key="pkg:box", package_id="pkg-box", package_legs=4),
+        make_leg(leg_key="c", tenor_label="2y", tenor_years=2.0, forward_start_years=6.0,
+                 effective_date=date(2032, 12, 16), expiration_date=date(2034, 12, 16),
+                 notional_mm=210, dv01=33_600.0, package_key="pkg:box", package_id="pkg-box", package_legs=4),
+        make_leg(leg_key="d", tenor_label="10y", tenor_years=10.0, forward_start_years=3.0,
+                 effective_date=date(2029, 12, 16), expiration_date=date(2039, 12, 16),
+                 notional_mm=21, dv01=15_872.0, package_key="pkg:box", package_id="pkg-box", package_legs=4),
+    ]
+    bhits = match_cluster(box, config_dv01)
+    assert [h.structure_type for h in bhits] == [StructureType.SPREAD, StructureType.SPREAD]
+
+
+def test_swap_spread_flag_on_single_leg_and_curve_box(config_dv01) -> None:
+    single_ss = make_leg(
+        leg_key="ss1", tenor_label="30y", tenor_years=30.0, notional_mm=25, rate=4.72, dv01=42_500.0,
+        package_indicator=True, package_key="pkg:ss", package_id="pkg-ss", package_legs=1,
+        package_spread=-0.00645, package_spread_notation=3,
+    )
+    h1 = match_cluster([single_ss], config_dv01)[0]
+    assert h1.swap_spread is True
+
+    # 5s10s swap-spread curve box: legs +5.9bp, package_spread -10.375bp (disagrees -> swap_spread box)
+    box_legs = [
+        make_leg(leg_key="b5", tenor_label="5y", tenor_years=5.0, notional_mm=90, rate=4.55867, dv01=40_500.0,
+                 package_indicator=True, package_key="pkg:ssb", package_id="pkg-ssb", package_legs=2,
+                 package_spread=-0.0010375, package_spread_notation=3),
+        make_leg(leg_key="b10", tenor_label="10y", tenor_years=10.0, notional_mm=50, rate=4.61736, dv01=42_500.0,
+                 package_indicator=True, package_key="pkg:ssb", package_id="pkg-ssb", package_legs=2,
+                 package_spread=-0.0010375, package_spread_notation=3),
+    ]
+    h2 = match_cluster(box_legs, config_dv01)[0]
+    assert h2.structure_type is StructureType.SPREAD
+    assert h2.swap_spread is True
+    assert h2.level_source is LevelSource.LEG_RATES
+
+
+def test_roll_plus_distant_leg_matches_as_roll_spread_and_outright(config_dv01) -> None:
+    # 1m7y + 3m7y (IMM roll) + 1m15y (all capped) in one package -> roll spread + outright, NOT a fly
+    legs = [
+        make_leg(leg_key="r1", tenor_label="7y", tenor_years=7.0, forward_start_years=0.02,
+                 effective_date=date(2026, 12, 16), expiration_date=date(2033, 12, 16),
+                 notional_mm=470, notional_capped=True, dv01=286_000.0,
+                 package_key="pkg:r15", package_id="pkg-r15", package_legs=3),
+        make_leg(leg_key="r2", tenor_label="7y", tenor_years=7.0, forward_start_years=0.27,
+                 effective_date=date(2027, 3, 17), expiration_date=date(2034, 3, 17),
+                 notional_mm=470, notional_capped=True, dv01=283_000.0,
+                 package_key="pkg:r15", package_id="pkg-r15", package_legs=3),
+        make_leg(leg_key="d15", tenor_label="15y", tenor_years=15.0, forward_start_years=0.02,
+                 effective_date=date(2026, 12, 16), expiration_date=date(2041, 12, 16),
+                 notional_mm=250, notional_capped=True, dv01=287_000.0,
+                 package_key="pkg:r15", package_id="pkg-r15", package_legs=3),
+    ]
+    hits = match_cluster(legs, config_dv01)
+    assert sorted(h.structure_type.value for h in hits) == ["outright", "spread"]
+
+
+def test_split_fill_swap_spread_tagged_in_match_cluster(config_dv01) -> None:
+    fills = [
+        make_leg(leg_key="f1", tenor_label="10y", tenor_years=10.0, notional_mm=50, rate=4.586, dv01=42_500.0,
+                 package_indicator=True, package_key="pkg:ssfill", package_id="pkg-ssfill", package_legs=2,
+                 package_spread=-0.0039, package_spread_notation=3),
+        make_leg(leg_key="f2", tenor_label="10y", tenor_years=10.0, notional_mm=50, rate=4.586, dv01=42_500.0,
+                 package_indicator=True, package_key="pkg:ssfill", package_id="pkg-ssfill", package_legs=2,
+                 package_spread=-0.0039, package_spread_notation=3),
+    ]
+    hits = match_cluster(fills, config_dv01)
+    assert len(hits) == 2
+    assert all(h.structure_type is StructureType.OUTRIGHT and h.swap_spread is True for h in hits)

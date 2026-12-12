@@ -35,7 +35,7 @@ from flow_radar.store import read_partition
 
 SCHEMA_VERSION = 1
 HISTORY_DAYS = 5
-ROLL_MAX_GAP_YEARS = 1.0
+ROLL_MAX_GAP_YEARS = 0.3
 
 _GRID_YEARS: tuple[float, ...] = (*range(1, 11), 12, 15, 20, 25, 30, 40, 50)
 TENOR_POINTS: tuple[str, ...] = ("<1y", *(f"{y}y" for y in _GRID_YEARS))
@@ -71,25 +71,38 @@ def _end_years(legs: pd.DataFrame) -> pd.Series:
 
 
 def roll_keys(legs: pd.DataFrame) -> set[str]:
-    """Structure keys of two-leg spreads whose legs end within ROLL_MAX_GAP_YEARS."""
+    """Structure keys of two-leg spreads whose legs end less than ROLL_MAX_GAP_YEARS apart."""
     matched = legs[legs["structure_key"].notna()]
     ends = _end_years(matched).groupby(matched["structure_key"])
     spans = ends.max() - ends.min()
     sizes = ends.size()
-    return set(spans[(sizes == 2) & (spans <= ROLL_MAX_GAP_YEARS)].index)
+    return set(spans[(sizes == 2) & (spans < ROLL_MAX_GAP_YEARS)].index)
 
 
-_SWITCH_SAME = ["effective_date", "expiration_date", "notional"]
+SWITCH_NOTIONAL_TOL = 0.15
+_SWITCH_DATES = ["effective_date", "expiration_date"]
 
 
 def switch_keys(legs: pd.DataFrame) -> set[str]:
-    """Structure keys of the two outrights in a same-dates, same-notional two-leg package."""
+    """Structure keys of the two outrights in a same-dates, near-equal-notional two-leg package."""
     pkg = legs[(legs["package_legs"] == 2) & legs["structure_key"].notna()]
-    by = ["package_id"] if "package_id" in pkg.columns else ["execution_ts", *_SWITCH_SAME]
+    if pkg.empty:
+        return set()
+    by = ["package_id"] if "package_id" in pkg.columns else ["execution_ts", *_SWITCH_DATES]
     groups = pkg.groupby(by, dropna=True)
     paired = (groups["structure_key"].transform("size") == 2) & (groups["structure_key"].transform("nunique") == 2)
-    for col in _SWITCH_SAME:
+    for col in _SWITCH_DATES:
         paired &= groups[col].transform("nunique") == 1
+    n_max = groups["notional"].transform("max")
+    n_min = groups["notional"].transform("min")
+    n_mean = (n_max + n_min) / 2.0
+    paired &= (n_mean > 0) & (((n_max - n_min) / n_mean) <= SWITCH_NOTIONAL_TOL)
+    # Identical-rate pairs carrying a non-zero package_spread (e.g. two 50mm 10y fills at -39bp)
+    # are split fills of a swap spread, not a coupon or CCP basis switch.
+    if "fixed_rate_pct" in pkg.columns and "package_spread" in pkg.columns:
+        same_rate = groups["fixed_rate_pct"].transform("nunique") == 1
+        has_nz_spread = pkg["package_spread"].fillna(0.0).abs() > 1e-9
+        paired &= ~(same_rate & has_nz_spread)
     return set(pkg.loc[paired, "structure_key"])
 
 
@@ -155,6 +168,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "upfront_legs": int(upfront_legs.get(r.structure_key, 0)),
             "roll": r.structure_key in rolls_today,
             "switch": r.structure_key in switches_today,
+            "swap_spread": bool(getattr(r, "swap_spread", False)),
         }
         for r in meaningful.itertuples(index=False)
     ]
@@ -182,6 +196,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
         points.append(point)
 
     excluded_compression = int(((legs["status"] == "active") & (legs["package_legs"].fillna(0) > MAX_PACKAGE_LEGS)).sum())
+    swap_spreads = int(active["swap_spread"].sum()) if "swap_spread" in active.columns else 0
     return {
         "schema_version": SCHEMA_VERSION,
         "date": day.isoformat(),
@@ -195,6 +210,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "meaningful": len(rows),
             "rolls": len(rolls_today & set(active["structure_key"])),
             "switches": len(switches_today & set(active["structure_key"])) // 2,
+            "swap_spreads": swap_spreads,
             "excluded": {
                 "compression_legs": excluded_compression,
                 "cancelled_legs": int((legs["status"] == "cancelled").sum()),

@@ -121,11 +121,11 @@ def test_legs_reporting_different_package_values_give_no_candidate() -> None:
     assert r.source is LevelSource.LEG_RATES and r.package_agrees is None
 
 
-def test_near_zero_sign_unrecovered() -> None:
+def test_near_zero_keeps_leg_level_when_package_agrees() -> None:
     legs = spread((4.000, 4.002), pkg_spread=0.0000250, pkg_spread_notation=3)  # leg 0.2bp, pkg 0.25bp
     r = source_level(StructureType.SPREAD, legs)
-    assert r.source is LevelSource.UNRECOVERED_SIGN
-    assert r.level is None
+    assert r.source is LevelSource.LEG_RATES
+    assert r.level == pytest.approx(0.2)
     assert r.package_agrees is True
 
 

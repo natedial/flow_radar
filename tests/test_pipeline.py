@@ -86,8 +86,8 @@ def test_build_window_writes_partitions_and_report(tmp_path: Path, fixture_cache
     assert s["structure_key"].is_unique
     legs = read_partition(store, "legs", D22)
     assert legs["leg_key"].is_unique
-    # the MODI 4345438573000001101 amends 4342889174000001401: one leg, not two
-    assert "4342889174000001401" in set(legs["leg_key"])
+    # 4342889174000001401 (+ MODI 4345438573000001101) is an option (NA/O Nstd Oth USD) and is rejected
+    assert "4342889174000001401" not in set(legs["leg_key"])
     assert "4345438573000001101" not in set(legs["leg_key"])
     assert (store / "reports" / "file_date=2026-07-22.txt").exists()
     window = [f"2026-07-{d}" for d in range(16, 23)]

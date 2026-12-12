@@ -72,6 +72,9 @@ class SwapLeg:
     package_key: Optional[str] = None
     package_legs: Optional[int] = None  # legs in this leg's SDR package; None if not a package
     package_id: Optional[str] = None    # identity of that package; None if not a package
+    embedded_option_type: Optional[str] = None
+    prime_brokerage: bool = False
+    post_priced: bool = False
 
     @property
     def notional_mm(self) -> float:
@@ -100,6 +103,7 @@ class StructureHit:
     execution_ts: datetime
     event_ts: datetime
     status: str = "active"
+    swap_spread: bool = False
 
     @property
     def leg_keys(self) -> tuple[str, ...]:

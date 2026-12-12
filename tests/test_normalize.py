@@ -197,5 +197,73 @@ def test_all_nines_placeholder_price_is_not_a_package_link() -> None:
         _row(**{"Dissemination Identifier": "2"}, pkg="TRUE", pkg_price="-14,596", pkg_price_notation="1"),
     )
     keys = {leg.leg_key: leg.package_key for leg in result.legs}
-    assert keys["1"] == "pkg:noprice:2026-07-22T20:00:47+00:00"
-    assert keys["2"] == "pkg:-14,596"
+    assert keys["1"] == "pkg:TWSF:noprice:2026-07-22T20:00:47+00:00"
+    assert keys["2"] == "pkg:TWSF:p:1:-14596"
+
+
+def test_package_key_uses_spread_and_isolates_platforms() -> None:
+    result = _normalize(
+        _row(**{"Dissemination Identifier": "1", "Platform identifier": "BBSF"}, pkg="TRUE", pkg_spread="0.00129", pkg_spread_notation="3"),
+        _row(**{"Dissemination Identifier": "2", "Platform identifier": "BBSF"}, pkg="TRUE", pkg_spread="0.001290", pkg_spread_notation="3"),
+        _row(**{"Dissemination Identifier": "3", "Platform identifier": "BBSF"}, pkg="TRUE", pkg_spread="0.00200", pkg_spread_notation="3"),
+        _row(**{"Dissemination Identifier": "4", "Platform identifier": "TWSF"}, pkg="TRUE", pkg_spread="0.00129", pkg_spread_notation="3"),
+    )
+    keys = {leg.leg_key: leg.package_key for leg in result.legs}
+    assert keys["1"] == keys["2"]
+    assert keys["1"] != keys["3"]
+    assert keys["1"] != keys["4"]
+
+
+def test_non_vanilla_rejects_and_vanilla_exceptions() -> None:
+    result = _normalize(
+        # Rejected: cross-currency leg 2
+        _row(**{"Dissemination Identifier": "1", "Notional currency-Leg 2": "CHF"}),
+        # Rejected: non-vanilla UPI FISN (swaption)
+        _row(**{"Dissemination Identifier": "2", "UPI FISN": "NA/O Nstd OIS USD"}),
+        # Rejected: option fields (First exercise date)
+        _row(**{"Dissemination Identifier": "3", "UPI FISN": "NA/Swap OIS USD", "First exercise date": "2027-01-15"}),
+        # Rejected: cancellable embedded option
+        _row(**{"Dissemination Identifier": "4", "UPI FISN": "NA/Swap OIS USD", "Embedded Option type": "CANC"}),
+        # Rejected: non-zero floating spread
+        _row(**{"Dissemination Identifier": "5", "Spread-Leg 2": "0.00351"}),
+        # Rejected: varying amortizing notional schedule
+        _row(**{"Dissemination Identifier": "6", "Notional amount in effect on associated effective date-Leg 1": "50000000;45000000;40000000"}),
+        # Rejected: uneven leg notionals
+        _row(**{"Dissemination Identifier": "7", "Notional amount-Leg 2": "40,000,000"}),
+        # Rejected: multi-year zero-coupon (EXPI)
+        _row(**{"Dissemination Identifier": "8", "Fixed rate payment frequency period-Leg 1": "EXPI"}),
+        # Kept: IDB OIS echoing fixed rate into Strike Price + constant notional schedule + MDET + PB + post-priced
+        _row(
+            **{
+                "Dissemination Identifier": "9",
+                "UPI FISN": "NA/Swap OIS USD",
+                "Strike Price": "0.0407",
+                "Spread-Leg 2": "0",
+                "Embedded Option type": "MDET",
+                "Prime brokerage transaction indicator": "TRUE",
+                "Post-priced swap indicator": "true",
+                "Notional amount in effect on associated effective date-Leg 1": "50000000;50000000",
+            }
+        ),
+        # Kept: sub-1y EXPI OIS is standard convention
+        _row(
+            **{"Dissemination Identifier": "10", "Fixed rate payment frequency period-Leg 1": "EXPI"},
+            eff="2026-07-24",
+            exp="2027-01-24",
+        ),
+    )
+    by_key = {l.leg_key: l for l in result.legs}
+    assert set(by_key) == {"9", "10"}
+    assert result.rejects == {
+        "not_usd": 1,
+        "not_vanilla_sofr": 1,
+        "option_or_cancellable": 2,
+        "nonzero_float_spread": 1,
+        "amortizing": 1,
+        "uneven_leg_notionals": 1,
+        "zero_coupon": 1,
+    }
+    kept = by_key["9"]
+    assert kept.embedded_option_type == "MDET"
+    assert kept.prime_brokerage is True
+    assert kept.post_priced is True

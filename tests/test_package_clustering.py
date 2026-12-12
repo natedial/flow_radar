@@ -79,8 +79,14 @@ def test_separate_package_keys_do_not_cross_match() -> None:
     assert len(hits) == 2
 
 
-def _pkg_leg(i: int, key: str | None, seconds: float = 0.0) -> SwapLeg:
-    return make_leg(leg_key=f"P{i}", event_ts=TS + timedelta(seconds=seconds), package_key=key)
+def _pkg_leg(i: int, key: str | None, seconds: float = 0.0, exec_seconds: float | None = None) -> SwapLeg:
+    ex_s = seconds if exec_seconds is None else exec_seconds
+    return make_leg(
+        leg_key=f"P{i}",
+        event_ts=TS + timedelta(seconds=seconds),
+        execution_ts=TS + timedelta(seconds=ex_s),
+        package_key=key,
+    )
 
 
 def test_size_packages_counts_a_package_split_across_seconds() -> None:
@@ -109,6 +115,53 @@ def test_size_packages_gives_each_package_its_own_stable_id() -> None:
     assert ids["P3"] not in (None, ids["P1"])  # same price key, different package
     assert ids["P4"] is None
     assert {leg.leg_key: leg.package_id for leg in size_packages(reversed(legs))} == ids
+
+
+def test_size_packages_joins_block_delayed_legs_sharing_execution_ts() -> None:
+    from flow_radar.cluster import size_packages
+
+    # Same execution_ts and package_key, but leg 2 disseminated 15 minutes later (block delay)
+    legs = [_pkg_leg(1, "pkg:TWSF:p:3:0.001", seconds=0, exec_seconds=0), _pkg_leg(2, "pkg:TWSF:p:3:0.001", seconds=900, exec_seconds=0)]
+    sized = size_packages(legs)
+    assert {l.package_legs for l in sized} == {2}
+    assert len({l.package_id for l in sized}) == 1
+
+
+def test_cluster_for_matching_keeps_multi_second_fly_intact() -> None:
+    from flow_radar.cluster import cluster_for_matching, size_packages
+
+    dv01 = StaticTenorDv01({5: 450, 10: 850, 30: 1700}, tolerance=0.15)
+    n5 = 56.0
+    n30 = n5 * 4.5 / 17.0
+    n10 = 2.0 * (n5 * 4.5) / 8.5
+    legs = [
+        make_leg(leg_key="w1", event_ts=TS, execution_ts=TS, tenor_years=5, tenor_label="5y", notional_mm=n5, rate=3.9, dv01=n5 * 450, package_key="pkg:BBSF:p:3:-0.00043"),
+        make_leg(leg_key="belly", event_ts=TS + timedelta(seconds=1), execution_ts=TS, tenor_years=10, tenor_label="10y", notional_mm=n10, rate=4.0, dv01=n10 * 850, package_key="pkg:BBSF:p:3:-0.00043"),
+        make_leg(leg_key="w2", event_ts=TS + timedelta(seconds=1), execution_ts=TS, tenor_years=30, tenor_label="30y", notional_mm=n30, rate=4.1, dv01=n30 * 1700, package_key="pkg:BBSF:p:3:-0.00043"),
+    ]
+    sized = size_packages(legs)
+    hits = [h for cl in cluster_for_matching(sized) for h in match_cluster(cl, dv01)]
+    assert len(hits) == 1
+    assert hits[0].structure_type is StructureType.FLY
+
+
+def test_unlinked_legs_with_different_execution_ts_or_platform_do_not_match() -> None:
+    dv01 = StaticTenorDv01({2: 190, 10: 850}, tolerance=0.15)
+    n2 = 250.0
+    n10 = n2 * 1.9 / 8.5
+    # Same event_ts, different execution_ts (1 hour apart)
+    diff_exec = [
+        make_leg(leg_key="a", event_ts=TS, execution_ts=TS, tenor_years=2, tenor_label="2y", notional_mm=n2, dv01=n2 * 190, platform="BILT"),
+        make_leg(leg_key="b", event_ts=TS, execution_ts=TS + timedelta(hours=1), tenor_years=10, tenor_label="10y", notional_mm=n10, dv01=n10 * 850, platform="BILT"),
+    ]
+    assert all(h.structure_type is StructureType.OUTRIGHT for h in match_cluster(diff_exec, dv01))
+
+    # Same execution_ts, different platforms
+    diff_plat = [
+        make_leg(leg_key="a", event_ts=TS, execution_ts=TS, tenor_years=2, tenor_label="2y", notional_mm=n2, dv01=n2 * 190, platform="TWSF"),
+        make_leg(leg_key="b", event_ts=TS, execution_ts=TS, tenor_years=10, tenor_label="10y", notional_mm=n10, dv01=n10 * 850, platform="BBSF"),
+    ]
+    assert all(h.structure_type is StructureType.OUTRIGHT for h in match_cluster(diff_plat, dv01))
 
 
 def test_split_compressions_excludes_packages_over_twenty_legs() -> None:
