@@ -5,12 +5,21 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 from flow_radar.models import SwapLeg
+
+NEW_YORK = ZoneInfo("America/New_York")
 
 # Packages larger than this are compressions or portfolio runs, not risk-taking
 # flow; their legs are stored but never matched into structures.
 MAX_PACKAGE_LEGS = 20
+
+# Same-sector N-into-M book consolidations (e.g. 3 seasoned IMM swaps rolled into
+# 1 fresh IMM swap) and large seasoned portfolio roll-ups carry near-zero net
+# directional risk and are treated as compressions rather than market-impact flow.
+CONSOLIDATION_MAX_END_SPAN_YEARS = 1.5
+CONSOLIDATION_LARGE_MIN_LEGS = 9
 
 # A large package is often published over consecutive seconds; legs with the
 # same package key this close together belong to one package.
@@ -29,6 +38,32 @@ def package_id(legs: Iterable[SwapLeg]) -> str:
     """Stable identity of a package: sha1 of its sorted leg keys, first 16 hex chars."""
     joined = "|".join(sorted(leg.leg_key for leg in legs))
     return "pkg-" + hashlib.sha1(joined.encode()).hexdigest()[:16]
+
+
+def _is_seasoned(leg: SwapLeg) -> bool:
+    return leg.effective_date < leg.execution_ts.astimezone(NEW_YORK).date()
+
+
+def is_compression_package(run: list[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS) -> bool:
+    """Whether a package is a book compression or seasoned consolidation roll."""
+    n = len(run)
+    if n > max_legs:
+        return True
+    if n < 3:
+        return False
+    n_seasoned = sum(1 for leg in run if _is_seasoned(leg))
+    ends = [leg.forward_start_years + leg.tenor_years for leg in run]
+    end_span = max(ends) - min(ends)
+    # Same-sector N-into-M consolidation (e.g. 3 seasoned 10y IMMs -> 1 new 10y IMM,
+    # or >=9 legs compressed into one maturity band)
+    if end_span <= CONSOLIDATION_MAX_END_SPAN_YEARS and (
+        n_seasoned >= 2 or n >= CONSOLIDATION_LARGE_MIN_LEGS
+    ):
+        return True
+    # Multi-sector seasoned portfolio roll-up / compression (e.g. 9-20 legs with seasoned swaps)
+    if n >= CONSOLIDATION_LARGE_MIN_LEGS and n_seasoned >= 2:
+        return True
+    return False
 
 
 def _connected_runs(members: list[SwapLeg]) -> list[list[SwapLeg]]:
@@ -66,25 +101,26 @@ def _connected_runs(members: list[SwapLeg]) -> list[list[SwapLeg]]:
     return list(groups.values())
 
 
-def size_packages(legs: Iterable[SwapLeg]) -> list[SwapLeg]:
-    """Return the legs with `package_legs` and `package_id` set for their SDR package.
+def size_packages(legs: Iterable[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS) -> list[SwapLeg]:
+    """Return the legs with `package_legs`, `package_id`, and `compression` set for their SDR package.
 
     A package is the legs sharing a package key whose event times chain with
     gaps of at most PACKAGE_GAP or that share an exact execution timestamp
     (recovering packages with asymmetric block dissemination delays). Legs
-    outside a package keep None for both.
+    outside a package keep None for package_legs/package_id and compression=False.
     """
     by_key: dict[str, list[SwapLeg]] = defaultdict(list)
     out: list[SwapLeg] = []
     for leg in legs:
         if leg.package_key is None:
-            out.append(replace(leg, package_legs=None, package_id=None))
+            out.append(replace(leg, package_legs=None, package_id=None, compression=False))
         else:
             by_key[leg.package_key].append(leg)
     for members in by_key.values():
         for run in _connected_runs(members):
             pid = package_id(run)
-            out.extend(replace(m, package_legs=len(run), package_id=pid) for m in run)
+            comp = is_compression_package(run, max_legs=max_legs)
+            out.extend(replace(m, package_legs=len(run), package_id=pid, compression=comp) for m in run)
     return out
 
 
@@ -110,9 +146,9 @@ def cluster_for_matching(legs: Iterable[SwapLeg]) -> list[list[SwapLeg]]:
 def split_compressions(
     legs: Iterable[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS
 ) -> tuple[list[SwapLeg], list[SwapLeg]]:
-    """Split sized legs into (kept, excluded): excluded are in packages over `max_legs`."""
+    """Split sized legs into (kept, excluded): excluded are compression/consolidation packages."""
     kept: list[SwapLeg] = []
     excluded: list[SwapLeg] = []
     for leg in legs:
-        (excluded if (leg.package_legs or 0) > max_legs else kept).append(leg)
+        (excluded if (leg.compression or (leg.package_legs or 0) > max_legs) else kept).append(leg)
     return kept, excluded

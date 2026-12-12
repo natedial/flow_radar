@@ -59,6 +59,7 @@ LEG_SCHEMA = pa.schema(
         ("package_spread_notation", pa.int64()),
         ("package_legs", pa.int64()),
         ("package_id", pa.string()),
+        ("compression", pa.bool_()),
         ("cleared", pa.string()),
         ("block", pa.bool_()),
         ("platform", pa.string()),
@@ -89,6 +90,7 @@ STRUCTURE_SCHEMA = pa.schema(
         ("n_legs", pa.int64()),
         ("leg_keys", pa.string()),
         ("swap_spread", pa.bool_()),
+        ("capped", pa.bool_()),
         ("status", pa.string()),
     ]
 )
@@ -136,6 +138,7 @@ def structures_frame(hits: Sequence[StructureHit]) -> pd.DataFrame:
             "n_legs": len(h.legs),
             "leg_keys": "|".join(h.leg_keys),
             "swap_spread": h.swap_spread,
+            "capped": h.capped,
             "status": h.status,
         }
         for h in hits

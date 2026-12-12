@@ -131,7 +131,7 @@ def format_report(report: RunReport) -> str:
     lines.append(f"    late reports:    {report.legs_late_report} (dropped)")
     if report.legs_in_large_packages:
         lines.append(
-            f"    in packages over {report.max_package_legs} legs: {report.legs_in_large_packages}"
+            f"    compressions/consolidations (incl. over {report.max_package_legs} legs): {report.legs_in_large_packages}"
             f" legs in {report.large_packages} packages (stored, not matched)"
         )
     if report.rejects:
