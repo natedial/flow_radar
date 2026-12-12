@@ -143,6 +143,7 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
     if not _agrees(candidate, leg_level):
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, False)
     if abs(leg_level) < AGREEMENT_BAND_BP:
-        return LevelResult(None, LevelSource.UNRECOVERED_SIGN, raw, True)
+        # confirmed, but too close to zero to take package magnitude with leg sign: keep the exact leg level
+        return LevelResult(leg_level, LevelSource.LEG_RATES, raw, True)
     assert source is not None
     return LevelResult(math.copysign(abs(candidate), leg_level), source, raw, True)

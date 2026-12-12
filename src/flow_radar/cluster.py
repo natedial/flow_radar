@@ -31,12 +31,47 @@ def package_id(legs: Iterable[SwapLeg]) -> str:
     return "pkg-" + hashlib.sha1(joined.encode()).hexdigest()[:16]
 
 
+def _connected_runs(members: list[SwapLeg]) -> list[list[SwapLeg]]:
+    """Partition legs sharing a package_key into packages via event_ts chaining or shared execution_ts."""
+    ordered = sorted(members, key=lambda leg: (leg.event_ts, leg.leg_key))
+    n = len(ordered)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n - 1):
+        if ordered[i + 1].event_ts - ordered[i].event_ts <= PACKAGE_GAP:
+            union(i, i + 1)
+
+    by_exec: dict[datetime, int] = {}
+    for i, leg in enumerate(ordered):
+        prev = by_exec.get(leg.execution_ts)
+        if prev is not None:
+            union(prev, i)
+        else:
+            by_exec[leg.execution_ts] = i
+
+    groups: dict[int, list[SwapLeg]] = defaultdict(list)
+    for i, leg in enumerate(ordered):
+        groups[find(i)].append(leg)
+    return list(groups.values())
+
+
 def size_packages(legs: Iterable[SwapLeg]) -> list[SwapLeg]:
     """Return the legs with `package_legs` and `package_id` set for their SDR package.
 
     A package is the legs sharing a package key whose event times chain with
-    gaps of at most PACKAGE_GAP. The package key comes from the package price,
-    so unrelated packages at the same price share it; the id does not. Legs
+    gaps of at most PACKAGE_GAP or that share an exact execution timestamp
+    (recovering packages with asymmetric block dissemination delays). Legs
     outside a package keep None for both.
     """
     by_key: dict[str, list[SwapLeg]] = defaultdict(list)
@@ -47,16 +82,29 @@ def size_packages(legs: Iterable[SwapLeg]) -> list[SwapLeg]:
         else:
             by_key[leg.package_key].append(leg)
     for members in by_key.values():
-        members.sort(key=lambda leg: (leg.event_ts, leg.leg_key))
-        runs: list[list[SwapLeg]] = [[]]
-        for leg in members:
-            if runs[-1] and leg.event_ts - runs[-1][-1].event_ts > PACKAGE_GAP:
-                runs.append([])
-            runs[-1].append(leg)
-        for run in runs:
+        for run in _connected_runs(members):
             pid = package_id(run)
             out.extend(replace(m, package_legs=len(run), package_id=pid) for m in run)
     return out
+
+
+def cluster_for_matching(legs: Iterable[SwapLeg]) -> list[list[SwapLeg]]:
+    """Group active legs for structure matching without splitting multi-second packages.
+
+    Linked legs are grouped by their `package_id` (falling back to `package_key`);
+    unlinked legs are grouped by exact `execution_ts`.
+    """
+    packages: dict[str, list[SwapLeg]] = defaultdict(list)
+    unlinked: dict[datetime, list[SwapLeg]] = defaultdict(list)
+    for leg in legs:
+        key = leg.package_id or leg.package_key
+        if key is not None:
+            packages[key].append(leg)
+        else:
+            unlinked[leg.execution_ts].append(leg)
+    clusters = list(packages.values()) + list(unlinked.values())
+    clusters.sort(key=lambda grp: (min(l.event_ts for l in grp), min(l.leg_key for l in grp)))
+    return clusters
 
 
 def split_compressions(

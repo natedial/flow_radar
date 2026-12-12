@@ -63,6 +63,9 @@ LEG_SCHEMA = pa.schema(
         ("block", pa.bool_()),
         ("platform", pa.string()),
         ("underlier", pa.string()),
+        ("embedded_option_type", pa.string()),
+        ("prime_brokerage", pa.bool_()),
+        ("post_priced", pa.bool_()),
         ("structure_key", pa.string()),
     ]
 )
@@ -85,6 +88,7 @@ STRUCTURE_SCHEMA = pa.schema(
         ("confidence", pa.string()),
         ("n_legs", pa.int64()),
         ("leg_keys", pa.string()),
+        ("swap_spread", pa.bool_()),
         ("status", pa.string()),
     ]
 )
@@ -131,6 +135,7 @@ def structures_frame(hits: Sequence[StructureHit]) -> pd.DataFrame:
             "confidence": h.confidence.value,
             "n_legs": len(h.legs),
             "leg_keys": "|".join(h.leg_keys),
+            "swap_spread": h.swap_spread,
             "status": h.status,
         }
         for h in hits

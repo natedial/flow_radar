@@ -61,29 +61,23 @@ class StaticTenorDv01:
     def ratio_error(self, actual: Sequence[float], target: Sequence[float]) -> float:
         if len(actual) != len(target) or not actual:
             raise ValueError("actual and target must be same non-empty length")
-        a = [abs(x) for x in actual]
-        t = [abs(x) for x in target]
-        a_sum = sum(a) or 1.0
-        t_sum = sum(t) or 1.0
-        return max(abs(ai / a_sum - ti / t_sum) for ai, ti in zip(a, t))
+        ratios: list[float] = []
+        pos_a = 0.0
+        pos_t = 0.0
+        for ai, ti in zip((abs(x) for x in actual), (abs(x) for x in target)):
+            if ti == 0:
+                if ai != 0:
+                    return float("inf")
+                continue
+            ratios.append(ai / ti)
+            pos_a += ai
+            pos_t += ti
+        if not ratios or pos_a <= 0:
+            return float("inf")
+        mean_r = pos_a / pos_t
+        return (max(ratios) - min(ratios)) / mean_r
 
     def ratios_match(self, actual: Sequence[float], target: Sequence[float]) -> bool:
         if len(actual) != len(target) or not actual:
             return False
-        a = [abs(x) for x in actual]
-        t = [abs(x) for x in target]
-        for ti, ai in zip(t, a):
-            if ti > 0 and ai > 0:
-                scale = ai / ti
-                break
-        else:
-            return False
-        for ai, ti in zip(a, t):
-            expected = scale * ti
-            if expected == 0:
-                if ai != 0:
-                    return False
-                continue
-            if abs(ai - expected) / expected > self.tolerance:
-                return False
-        return True
+        return self.ratio_error(actual, target) <= self.tolerance

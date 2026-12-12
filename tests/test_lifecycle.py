@@ -129,3 +129,13 @@ def test_modi_after_correction_keeps_corrected_traded_notional() -> None:
     row = resolve_lifecycle(df).trades.iloc[0]
     assert row["first_notional"] == "65,000,000"
     assert row["Notional amount-Leg 1"] == "30,000,000"
+
+
+def test_mixed_fractional_second_timestamps_sort_chronologically() -> None:
+    # ASCII "." < "Z", so string sort would put 20:00:00.500Z BEFORE 20:00:00Z!
+    df = frame(
+        ("A", None, "NEWT", "TRAD", "2026-07-22T20:00:00Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0400", None),
+        ("B", "A", "CORR", "TRAD", "2026-07-22T20:00:00.500Z", "2026-07-22T20:00:00Z", "50,000,000", "0.0415", None),
+    )
+    row = resolve_lifecycle(df).trades.iloc[0]
+    assert row["Fixed rate-Leg 1"] == "0.0415"

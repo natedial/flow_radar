@@ -9,7 +9,7 @@ from typing import Mapping, Sequence
 
 from flow_radar.level import package_candidate_bp
 from flow_radar.lifecycle import LifecycleResult
-from flow_radar.models import StructureHit, SwapLeg
+from flow_radar.models import StructureHit, StructureType, SwapLeg
 
 _TYPE_ORDER = ("fly", "spread", "outright")
 _SOURCE_ORDER = (
@@ -43,6 +43,8 @@ class RunReport:
     package_checked: int = 0
     package_agreed: int = 0
     worst_disagreements: list[tuple[str, float, float]] = field(default_factory=list)
+    swap_spread_count: int = 0
+    swap_spread_boxes: int = 0
     meaningful_count: int = 0
     meaningful_cutoff: float = 0.0
     legs_in_large_packages: int = 0
@@ -67,7 +69,9 @@ def build_report(
     max_package_legs: int = 0,
     top_n: int = 10,
 ) -> RunReport:
-    checked = [h for h in hits if h.package_agrees is not None]
+    # Swap-spread curve boxes carry the UST swap-spread differential in package_spread,
+    # not the SOFR curve spread, so track them separately from unexpected disagreements.
+    checked = [h for h in hits if h.package_agrees is not None and not h.swap_spread]
     disagreements: list[tuple[str, float, float]] = []
     for h in checked:
         if h.package_agrees is False and h.level is not None:
@@ -94,11 +98,13 @@ def build_report(
         package_checked=len(checked),
         package_agreed=sum(1 for h in checked if h.package_agrees),
         worst_disagreements=disagreements[:top_n],
+        swap_spread_count=sum(1 for h in hits if h.swap_spread),
+        swap_spread_boxes=sum(1 for h in hits if h.swap_spread and h.structure_type is not StructureType.OUTRIGHT),
         meaningful_count=sum(1 for h in hits if h.meaningful),
         meaningful_cutoff=meaningful_cutoff,
         legs_in_large_packages=len(compressions),
-        # a package split over consecutive seconds shares one key, so count keys
-        large_packages=len({leg.package_key for leg in compressions}),
+        # count distinct packages (package_id distinguishes unrelated packages at the same price)
+        large_packages=len({leg.package_id or leg.package_key for leg in compressions}),
         max_package_legs=max_package_legs,
     )
 
@@ -135,13 +141,19 @@ def format_report(report: RunReport) -> str:
     lines.append(f"  structures:        {sum(report.structure_counts.values())}")
     for key, n in _ordered(report.structure_counts, _TYPE_ORDER):
         lines.append(f"    {key:20s} {n}")
+    if report.swap_spread_count:
+        outrights = report.swap_spread_count - report.swap_spread_boxes
+        lines.append(
+            f"  swap spreads:      {report.swap_spread_count} ({outrights} outrights, {report.swap_spread_boxes} curve boxes)"
+        )
     lines.append("  level sources:")
     for key, n in _ordered(report.level_source_counts, _SOURCE_ORDER):
         lines.append(f"    {key:20s} {n}")
     if report.package_checked:
         share = report.package_agreed / report.package_checked
+        suffix = f" ({report.swap_spread_boxes} swap-spread boxes excluded)" if report.swap_spread_boxes else ""
         lines.append(
-            f"  package vs leg rates: {report.package_agreed} of {report.package_checked} agree ({share:.0%})"
+            f"  package vs leg rates: {report.package_agreed} of {report.package_checked} agree ({share:.0%}){suffix}"
         )
     else:
         lines.append("  package vs leg rates: none to check")

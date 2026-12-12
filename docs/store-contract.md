@@ -64,6 +64,9 @@ One row per USD SOFR fixed/float swap as it traded, including legs that never ma
 | `block` | bool | Reported as a block trade. |
 | `platform` | string? | DTCC `Platform identifier`, as reported, e.g. `TWSF`. |
 | `underlier` | string | Floating-rate index as reported. |
+| `embedded_option_type` | string? | DTCC `Embedded Option type` when present (e.g. `MDET`, `OPET`). `CANC` (cancellable swaps) are rejected during normalization. |
+| `prime_brokerage` | bool | True when reported with `Prime brokerage transaction indicator = TRUE`. |
+| `post_priced` | bool | True when reported with `Post-priced swap indicator = true`. |
 | `structure_key` | string? | The structure this leg belongs to; null if it is unmatched, cancelled or in a compression. |
 
 ## structures
@@ -87,7 +90,8 @@ One row per outright, spread or fly identified from active legs.
 | `raw_package_value` | float? | The package price or spread as reported, untouched. |
 | `confidence` | string | `high`, `medium` or `low`: how well the leg sizes fit the structure's DV01 ratio. Capped at `medium` when the level is unrecovered or the package disagrees with the leg rates. |
 | `n_legs` | int | 1, 2 or 3. |
-| `leg_keys` | string | `leg_key`s joined by `\|`, in ascending tenor order. Join to `legs` on these, or on `legs.structure_key`. |
+| `leg_keys` | string | `leg_key`s joined by `\|`, in ascending end-maturity order. Join to `legs` on these, or on `legs.structure_key`. |
+| `swap_spread` | bool | True for single-leg packages carrying a `package_spread` (SOFR swap vs off-SDR Treasury leg) or multi-leg packages whose `package_spread` disagrees with the SOFR leg-rate level (swap-spread curve boxes). |
 | `status` | string | `active`. Cancelled legs are never matched, so cancelled structures do not occur today. |
 
 ### level_source
@@ -108,6 +112,6 @@ One row per outright, spread or fly identified from active legs.
 - **Infer side per leg, then combine** using `leg_keys`. For a spread or fly, the leg order and `level_convention` say which leg is long and which is short.
 - **Use only `status == "active"` legs.** Exclude `package_legs > 20` from flow, the same way Flow Radar does.
 - **Rolls and switches come tagged in the manifest:**
-  - a roll is a two-leg spread whose legs end within a year of each other;
+  - a roll is a two-leg spread whose legs end less than 0.3 years apart (within one IMM quarter);
   - a switch is two same-dates, same-notional outrights in one `package_id`.
   - Both have legs that largely offset. Decide how to treat them, but don't count them twice as new risk.

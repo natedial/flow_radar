@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from flow_radar.cluster import MAX_PACKAGE_LEGS, cluster_by_timestamp, size_packages, split_compressions
+from flow_radar.cluster import MAX_PACKAGE_LEGS, cluster_for_matching, size_packages, split_compressions
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.fetch.dtcc import (
     window_days,
@@ -75,7 +75,7 @@ def build_window(
     legs = size_packages(legs)
     active, compressions = split_compressions([leg for leg in legs if leg.status == "active"])
     hits: list[StructureHit] = []
-    for cluster in cluster_by_timestamp(active):
+    for cluster in cluster_for_matching(active):
         hits.extend(match_cluster(cluster, dv01))
 
     # every calendar day, so a weekend that no longer has legs is rewritten empty

@@ -49,10 +49,18 @@ def _shared_start(legs: Sequence[SwapLeg]) -> Optional[str]:
     return format_start(start) if start > 0 else None
 
 
-def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
-    tenor = leg.tenor_label
+def _has_mixed_starts(legs: Sequence[SwapLeg]) -> bool:
+    return len({round(leg.forward_start_years, 4) for leg in legs}) > 1
+
+
+def _leg_point(leg: SwapLeg) -> str:
     if leg.forward_start_years > 0:
-        tenor = f"{format_start(leg.forward_start_years)}{tenor}"
+        return f"{format_start(leg.forward_start_years)}{leg.tenor_label}"
+    return leg.tenor_label
+
+
+def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
+    tenor = _leg_point(leg)
     base = f"{tenor} SFR {format_size_mm(leg.notional_mm)}mm"
     if level is None:
         return base
@@ -61,10 +69,13 @@ def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
 
 def spread_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
     short, long = legs
-    tenors = f"{_spread_point(short.tenor_label)}s{_spread_point(long.tenor_label)}s"
-    start = _shared_start(legs)
-    if start:
-        tenors += f" fwd {start}"
+    if _has_mixed_starts(legs):
+        tenors = f"{_leg_point(short)}/{_leg_point(long)}"
+    else:
+        tenors = f"{_spread_point(short.tenor_label)}s{_spread_point(long.tenor_label)}s"
+        start = _shared_start(legs)
+        if start:
+            tenors += f" fwd {start}"
     base = f"{tenors} {format_size_mm(short.notional_mm)}mm"
     if level_bp is None:
         return base
@@ -72,10 +83,13 @@ def spread_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
 
 
 def fly_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
-    tenors = "".join(leg.tenor_label for leg in legs)
-    start = _shared_start(legs)
-    if start:
-        tenors += f" fwd {start}"
+    if _has_mixed_starts(legs):
+        tenors = "/".join(_leg_point(leg) for leg in legs)
+    else:
+        tenors = "".join(leg.tenor_label for leg in legs)
+        start = _shared_start(legs)
+        if start:
+            tenors += f" fwd {start}"
     base = f"{tenors} Fly {format_size_mm(legs[0].notional_mm)}mm"
     if level_bp is None:
         return base

@@ -142,9 +142,10 @@ def _store_with_spreads(tmp_path: Path) -> Path:
         return make_leg(leg_key=key, tenor_years=years, tenor_label=label, notional_mm=250,
                         dv01=dv01.leg_dv01(250_000_000, years))
 
-    roll = build_hit(StructureType.SPREAD, [leg("R1", 29.7, "29.7y"), leg("R2", 30.0, "30y")], dv01)
+    roll = build_hit(StructureType.SPREAD, [leg("R1", 29.8, "29.8y"), leg("R2", 30.0, "30y")], dv01)
+    short_curve = build_hit(StructureType.SPREAD, [leg("S1", 2.0, "2y"), leg("S2", 3.0, "3y")], dv01)
     curve = build_hit(StructureType.SPREAD, [leg("C1", 2.0, "2y"), leg("C2", 10.0, "10y")], dv01)
-    hits = [roll, curve]
+    hits = [roll, short_curve, curve]
     legs = [l for h in hits for l in h.legs]
     store = tmp_path / "data"
     lf = legs_frame(legs, {l.leg_key: h.structure_key for h in hits for l in h.legs})
@@ -159,11 +160,13 @@ def _store_with_spreads(tmp_path: Path) -> Path:
 def test_roll_spread_tagged_in_structures_tenor_totals_and_counts(tmp_path: Path) -> None:
     m = build_manifest(_store_with_spreads(tmp_path), D21, cutoff=1_000)
     by_label = {r["label"].split()[0]: r for r in m["meaningful_structures"]}
-    assert by_label["29.7s30s"]["roll"] is True
+    assert by_label["29.8s30s"]["roll"] is True
+    assert by_label["2s3s"]["roll"] is False
     assert by_label["2s10s"]["roll"] is False
     thirty = _point(m, "30y")
     assert thirty["roll_dv01"][-1] == pytest.approx(thirty["dv01"][-1])  # both roll legs land at 30y
     assert _point(m, "10y")["roll_dv01"][-1] == 0
+    assert _point(m, "3y")["roll_dv01"][-1] == 0
     assert m["counts"]["rolls"] == 1
 
 
@@ -212,3 +215,29 @@ def test_switches_found_in_partitions_written_before_package_id(tmp_path: Path) 
     store = _store_with_outrights(tmp_path, legs)
     old = read_partition(store, "legs", D21).drop(columns="package_id")
     assert len(switch_keys(old)) == 2
+
+
+def test_switch_allows_cftc_notional_rounding(tmp_path: Path) -> None:
+    # 30y CCP switch with 130mm vs 120mm (8% rounding difference <= 15% tol) -> tagged as switch
+    legs = [
+        make_leg(leg_key="R1", tenor_label="30y", tenor_years=30.0, notional_mm=130, rate=4.672,
+                 package_legs=2, package_id="pkg-ccp", dv01=221_000.0),
+        make_leg(leg_key="R2", tenor_label="30y", tenor_years=30.0, notional_mm=120, rate=4.690,
+                 package_legs=2, package_id="pkg-ccp", dv01=204_000.0),
+    ]
+    m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=1_000)
+    assert m["counts"]["switches"] == 1
+    assert all(r["switch"] is True for r in m["meaningful_structures"])
+
+
+def test_split_fill_swap_spread_is_not_tagged_as_switch(tmp_path: Path) -> None:
+    # Two 50mm 10y fills at the exact same rate with -39bp swap spread -> split-fill swap spread, NOT a switch
+    legs = [
+        make_leg(leg_key="F1", tenor_label="10y", tenor_years=10.0, notional_mm=50, rate=4.586,
+                 package_legs=2, package_id="pkg-fill", package_spread=-0.0039, package_spread_notation=3, dv01=42_500.0),
+        make_leg(leg_key="F2", tenor_label="10y", tenor_years=10.0, notional_mm=50, rate=4.586,
+                 package_legs=2, package_id="pkg-fill", package_spread=-0.0039, package_spread_notation=3, dv01=42_500.0),
+    ]
+    m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=1_000)
+    assert m["counts"]["switches"] == 0
+    assert all(r["switch"] is False for r in m["meaningful_structures"])
