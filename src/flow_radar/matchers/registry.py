@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import combinations
 
+from flow_radar.cluster import MAX_PACKAGE_LEGS
 from flow_radar.dv01.base import Dv01Provider
-from flow_radar.matchers.build import build_hit
+from flow_radar.matchers.build import build_hit, leg_order_key
 from flow_radar.matchers.fly import try_match_fly
 from flow_radar.matchers.outright import match_outrights
 from flow_radar.matchers.spread import match_spread_pair, try_match_spread
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 from flow_radar.normalize import is_benchmark_tenor
 
-# Above this leg count, combinatorial fly/spread matching invents false packages
-# (e.g. SDR compression dumps stamped with one Package transaction price).
+# Above this leg count, general combinatorial fly/spread matching invents false
+# packages; structured 9-20 leg packages (allocated blocks and IMM roll bundles)
+# are handled deterministically without combinatorial search.
 MAX_PACKAGE_MATCH_LEGS = 8
+_ROLL_MAX_GAP_YEARS = 0.3
 
 _FOUR_LEG_PAIRINGS = (
     ((0, 1), (2, 3)),
@@ -61,6 +65,88 @@ def _try_match_two_spreads(legs: list[SwapLeg], dv01: Dv01Provider) -> list[Stru
         build_hit(StructureType.SPREAD, m1[2], dv01, ratio_error=m1[0], cap_confidence=m1[1]),
         build_hit(StructureType.SPREAD, m2[2], dv01, ratio_error=m2[0], cap_confidence=m2[1]),
     ]
+
+
+def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
+    """Match an allocated block spread/fly: 2 or 3 exact maturities each repeated k times."""
+    by_mat: dict[tuple, list[SwapLeg]] = defaultdict(list)
+    for leg in group:
+        by_mat[(leg.effective_date, leg.expiration_date)].append(leg)
+    if len(by_mat) not in (2, 3):
+        return None
+    counts = {len(bucket) for bucket in by_mat.values()}
+    if len(counts) != 1:
+        return None
+    (k,) = counts
+    if k < 2:
+        return None
+
+    buckets = sorted(by_mat.values(), key=lambda b: leg_order_key(b[0]))
+    for bucket in buckets:
+        bucket.sort(key=lambda leg: (leg.dv01, leg.leg_key))
+
+    hits: list[StructureHit] = []
+    leftovers: list[SwapLeg] = []
+    for i in range(k):
+        slice_legs = [bucket[i] for bucket in buckets]
+        if len(buckets) == 3:
+            hit = try_match_fly(
+                slice_legs, dv01, same_start=False, allow_capped=True, allow_all_capped=False, allow_weighted=True
+            )
+        else:
+            hit = try_match_spread(
+                slice_legs, dv01, same_start=False, allow_capped=True, allow_all_capped=True
+            )
+        if hit is not None:
+            hits.append(hit)
+        else:
+            leftovers.extend(slice_legs)
+
+    if len(hits) < 2:
+        return None
+    hits.extend(match_outrights(leftovers, dv01))
+    return hits
+
+
+def _match_roll_bundle(group: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
+    """Match a multi-tenor IMM roll bundle: same-tenor pairs ending < 0.3y apart."""
+    by_tenor: dict[str, list[SwapLeg]] = defaultdict(list)
+    for leg in group:
+        by_tenor[leg.tenor_label].append(leg)
+
+    roll_hits: list[StructureHit] = []
+    leftovers: list[SwapLeg] = []
+    for bucket in by_tenor.values():
+        remaining = list(bucket)
+        while len(remaining) >= 2:
+            best: tuple[bool, float, tuple[SwapLeg, SwapLeg]] | None = None
+            for pair in combinations(remaining, 2):
+                end0 = pair[0].forward_start_years + pair[0].tenor_years
+                end1 = pair[1].forward_start_years + pair[1].tenor_years
+                if abs(end0 - end1) >= _ROLL_MAX_GAP_YEARS:
+                    continue
+                res = match_spread_pair(
+                    pair, dv01, same_start=False, allow_capped=True, allow_all_capped=True
+                )
+                if res is None:
+                    continue
+                err, used_cap, ordered = res
+                if best is None or (used_cap, err) < (best[0], best[1]):
+                    best = (used_cap, err, ordered)
+            if best is None:
+                break
+            used_cap, err, ordered = best
+            roll_hits.append(
+                build_hit(StructureType.SPREAD, ordered, dv01, ratio_error=err, cap_confidence=used_cap)
+            )
+            used = {id(leg) for leg in ordered}
+            remaining = [leg for leg in remaining if id(leg) not in used]
+        leftovers.extend(remaining)
+
+    if len(roll_hits) < 2:
+        return None
+    roll_hits.extend(match_outrights(leftovers, dv01))
+    return roll_hits
 
 
 def _is_split_swap_spread(legs: list[SwapLeg]) -> bool:
@@ -133,8 +219,9 @@ def match_cluster(
     """Identify structures within one cluster (richest first).
 
     Legs are partitioned by SDR package_id/package_key (linked) or by
-    (execution_ts, platform, cleared) (unlinked). Groups larger than
-    max_package_match_legs emit as outrights only (compression/book dumps).
+    (execution_ts, platform, cleared) (unlinked). Linked packages of 9-20 legs
+    check for allocated 2/3-maturity blocks or multi-tenor IMM roll bundles
+    before falling back to outrights; packages over 20 legs emit as outrights only.
     """
     hits: list[StructureHit] = []
     for linked, group in _partition_by_package(legs):
@@ -144,7 +231,15 @@ def match_cluster(
             else len(group)
         )
         if effective_size > max_package_match_legs:
-            hits.extend(match_outrights(group, dv01))
+            structured = (
+                (_match_allocated_block(group, dv01) or _match_roll_bundle(group, dv01))
+                if linked and effective_size <= MAX_PACKAGE_LEGS
+                else None
+            )
+            if structured is not None:
+                hits.extend(structured)
+            else:
+                hits.extend(match_outrights(group, dv01))
         else:
             hits.extend(_match_small_cluster(group, dv01, linked=linked))
     return hits

@@ -112,7 +112,7 @@ One row per outright, spread or fly identified from active legs.
 
 - **Price legs, not structures.** Each leg row has dates, fixed rate, notional, upfront and execution time. That is everything needed to value it at a then-live curve, and to compare its traded rate (or upfront) with mid. The structure `level` is a convenience summary.
 - **Infer side per leg, then combine** using `leg_keys`. For a spread or fly, the leg order and `level_convention` say which leg is long and which is short.
-- **Use only `status == "active"` legs.** Exclude `package_legs > 20` from flow, the same way Flow Radar does.
+- **Use only `status == "active"` legs.** Exclude `compression == True` (packages over 20 legs and seasoned book consolidations) from flow, the same way Flow Radar does.
 - **Rolls and switches come tagged in the manifest:**
   - a roll is a two-leg spread whose legs end less than 0.3 years apart (within one IMM quarter);
   - a switch is two same-dates, same-notional outrights in one `package_id`.
