@@ -114,6 +114,6 @@ One row per outright, spread or fly identified from active legs.
 - **Infer side per leg, then combine** using `leg_keys`. For a spread or fly, the leg order and `level_convention` say which leg is long and which is short.
 - **Use only `status == "active"` legs.** Exclude `compression == True` (packages over 20 legs and seasoned book consolidations) from flow, the same way Flow Radar does.
 - **Rolls and switches come tagged in the manifest:**
-  - a roll is a two-leg spread whose legs end less than 0.3 years apart (within one IMM quarter);
+  - a roll is a two-leg spread whose legs end less than 0.6 years apart (up to two IMM quarters, e.g. Dec→Mar or Dec→Jun IMM rolls);
   - a switch is two same-dates, same-notional outrights in one `package_id`.
   - Both have legs that largely offset. Decide how to treat them, but don't count them twice as new risk.

@@ -268,3 +268,29 @@ def test_swap_spread_and_capped_surfaced_in_manifest(tmp_path: Path) -> None:
     assert m["counts"]["swap_spreads"] == 1
     assert m["counts"]["capped"] == 1
 
+
+def test_semiannual_imm_roll_tagged_in_manifest(tmp_path: Path) -> None:
+    from flow_radar.dv01.static import StaticTenorDv01
+    from flow_radar.matchers.build import build_hit
+    from flow_radar.models import StructureType
+    from flow_radar.pipeline import default_dv01_path
+
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+    dec = make_leg(leg_key="D10", tenor_years=10.0, tenor_label="10y", forward_start_years=0.05,
+                   effective_date=date(2026, 12, 16), expiration_date=date(2036, 12, 16),
+                   notional_mm=470, dv01=399_000.0)
+    jun = make_leg(leg_key="J10", tenor_years=10.0, tenor_label="10y", forward_start_years=0.55,
+                   effective_date=date(2027, 6, 16), expiration_date=date(2037, 6, 16),
+                   notional_mm=470, dv01=395_000.0)
+    hit = build_hit(StructureType.SPREAD, [dec, jun], dv01)
+    store = tmp_path / "data"
+    lf = legs_frame([dec, jun], {dec.leg_key: hit.structure_key, jun.leg_key: hit.structure_key})
+    write_partitions(store, "legs", lf, [D21], lf["execution_ts"].map(partition_date))
+    sf = structures_frame([hit])
+    write_partitions(store, "structures", sf, [D21], sf["execution_ts"].map(partition_date))
+
+    m = build_manifest(store, D21, cutoff=200_000)
+    assert m["counts"]["rolls"] == 1
+    assert m["meaningful_structures"][0]["roll"] is True
+
+

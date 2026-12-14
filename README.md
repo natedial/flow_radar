@@ -83,7 +83,7 @@ One small JSON file per New York date, for an agent to read without opening Parq
 
 - `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, `roll`, `switch`, `swap_spread`, and `capped`.
 - `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01`, `switch_dv01`, and `swap_spread_dv01` are the parts of each point's DV01 that come from rolls, switches, and swap spreads.
-- `roll`: a two-leg spread whose legs end less than 0.3 years apart (within one IMM quarter — e.g. a seasoned 30y against a new 30y). The legs largely offset, so rolls are tagged, never dropped.
+- `roll`: a two-leg spread whose legs end less than 0.6 years apart (up to two IMM quarters — e.g. Dec→Mar or Dec→Jun IMM rolls, or a seasoned 30y against a new 30y). The legs largely offset, so rolls are tagged, never dropped.
 - `switch`: one of two outrights traded in one package (`package_id`) with the same dates and notional at different coupons (a coupon switch). The pair nets to about no rate risk, so it is tagged the same way.
 - `counts`: structures by type, level sources, meaningful count, roll count, switch count (pairs), swap spread count, capped structure count, and the compression and cancelled legs left out.
 
