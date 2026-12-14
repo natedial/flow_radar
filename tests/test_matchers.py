@@ -525,3 +525,61 @@ def test_unstructured_10_leg_package_stays_outrights(config_dv01) -> None:
     assert len(hits) == 10
     assert all(h.structure_type is StructureType.OUTRIGHT for h in hits)
 
+
+def test_six_leg_imm_roll_bundle_matches_as_rolls_not_fake_flies(config_dv01) -> None:
+    # 5y/10y/30y Dec26 -> Mar27 IMM roll bundle where 5y+30y DV01s happen to match 10y belly;
+    # must match as 3 roll spreads (5y, 10y, 30y), NOT 2 cross-IMM flies.
+    specs = [
+        ("5y", 5.0, 460.0, 450.0),
+        ("10y", 10.0, 480.0, 850.0),
+        ("30y", 30.0, 120.0, 1700.0),
+    ]
+    legs = []
+    for label, yrs, n_mm, per_mm in specs:
+        y = int(yrs)
+        legs.extend([
+            make_leg(
+                leg_key=f"d_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.0,
+                effective_date=date(2026, 12, 16), expiration_date=date(2026 + y, 12, 16),
+                notional_mm=n_mm, rate=4.60, dv01=n_mm * per_mm, upfront_type="UFRO",
+                package_indicator=True, package_key="pkg:imm6", package_id="pkg-imm6", package_legs=6,
+            ),
+            make_leg(
+                leg_key=f"m_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.25,
+                effective_date=date(2027, 3, 17), expiration_date=date(2027 + y, 3, 17),
+                notional_mm=n_mm, rate=4.62, dv01=n_mm * per_mm * 0.99, upfront_type="UFRO",
+                package_indicator=True, package_key="pkg:imm6", package_id="pkg-imm6", package_legs=6,
+            ),
+        ])
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 3
+    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert {h.tenors for h in hits} == {("5y", "5y"), ("10y", "10y"), ("30y", "30y")}
+
+
+def test_seven_leg_month_end_ladder_stays_outrights(config_dv01) -> None:
+    # 7-leg month-end maturity ladder with package_price=0 must stay 7 outrights (no artificial spreads)
+    specs = [
+        (2.9, "2.9y", date(2029, 11, 15), 150.0, 41_048.0),
+        (3.7, "3.7y", date(2030, 8, 31), 250.0, 85_316.0),
+        (4.0, "4y", date(2030, 12, 31), 250.0, 91_250.0),
+        (4.4, "4.4y", date(2031, 4, 30), 250.0, 99_395.0),
+        (4.6, "4.6y", date(2031, 7, 31), 250.0, 104_748.0),
+        (4.7, "4.7y", date(2031, 8, 31), 500.0, 213_102.0),
+        (4.8, "4.8y", date(2031, 9, 30), 650.0, 281_571.0),
+    ]
+    legs = [
+        make_leg(
+            leg_key=f"lad_{i}", tenor_label=lbl, tenor_years=yrs,
+            effective_date=date(2026, 12, 11), expiration_date=exp,
+            notional_mm=n_mm, rate=4.52, dv01=dv,
+            package_indicator=True, package_price=0.0, package_price_notation=1,
+            package_key="pkg:lad7", package_id="pkg-lad7", package_legs=7,
+        )
+        for i, (yrs, lbl, exp, n_mm, dv) in enumerate(specs)
+    ]
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 7
+    assert all(h.structure_type is StructureType.OUTRIGHT for h in hits)
+
+
