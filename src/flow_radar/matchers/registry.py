@@ -17,7 +17,7 @@ from flow_radar.normalize import is_benchmark_tenor
 # maturity ladders); structured 5-20 leg packages (allocated blocks and IMM roll
 # bundles) are handled deterministically without combinatorial search.
 MAX_PACKAGE_MATCH_LEGS = 4
-_ROLL_MAX_GAP_YEARS = 0.3
+_ROLL_MAX_GAP_YEARS = 0.6
 
 _FOUR_LEG_PAIRINGS = (
     ((0, 1), (2, 3)),
@@ -110,7 +110,7 @@ def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[Str
 
 
 def _match_roll_bundle(group: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
-    """Match a multi-tenor IMM roll bundle: same-sector pairs ending < 0.3y apart."""
+    """Match a multi-tenor IMM roll bundle: same-sector pairs ending < 0.6y apart."""
     ordered_legs = sorted(group, key=lambda l: (l.forward_start_years + l.tenor_years, l.leg_key))
     bands: list[list[SwapLeg]] = []
     for leg in ordered_legs:

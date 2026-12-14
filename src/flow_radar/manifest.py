@@ -35,7 +35,7 @@ from flow_radar.store import read_partition
 
 SCHEMA_VERSION = 1
 HISTORY_DAYS = 5
-ROLL_MAX_GAP_YEARS = 0.3
+ROLL_MAX_GAP_YEARS = 0.6
 
 _GRID_YEARS: tuple[float, ...] = (*range(1, 11), 12, 15, 20, 25, 30, 40, 50)
 TENOR_POINTS: tuple[str, ...] = ("<1y", *(f"{y}y" for y in _GRID_YEARS))

@@ -645,4 +645,31 @@ def test_fly_rejects_duplicate_expiration_dates(config_dv01) -> None:
     assert all(h.structure_type is not StructureType.FLY for h in hits)
 
 
+def test_semiannual_dec_jun_imm_roll_bundle_matches(config_dv01) -> None:
+    # 6-leg Dec26 -> Jun27 (0.5y) IMM roll bundle across 2y/7y/25y
+    specs = [("2y", 2.0, 1000.0, 190.0), ("7y", 7.0, 370.0, 610.0), ("25y", 25.0, 250.0, 1550.0)]
+    legs = []
+    for label, yrs, n_mm, per_mm in specs:
+        y = int(yrs)
+        legs.extend([
+            make_leg(
+                leg_key=f"d6_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.06,
+                effective_date=date(2026, 12, 16), expiration_date=date(2026 + y, 12, 16),
+                notional_mm=n_mm, rate=4.50, dv01=n_mm * per_mm, upfront_type="UFRO",
+                package_indicator=True, package_key="pkg:decjun", package_id="pkg-decjun", package_legs=6,
+            ),
+            make_leg(
+                leg_key=f"j6_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.56,
+                effective_date=date(2027, 6, 16), expiration_date=date(2027 + y, 6, 16),
+                notional_mm=n_mm, rate=4.52, dv01=n_mm * per_mm * 0.98, upfront_type="UFRO",
+                package_indicator=True, package_key="pkg:decjun", package_id="pkg-decjun", package_legs=6,
+            ),
+        ])
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 3
+    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert {h.tenors for h in hits} == {("2y", "2y"), ("7y", "7y"), ("25y", "25y")}
+
+
+
 
