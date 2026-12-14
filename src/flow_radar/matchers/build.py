@@ -195,4 +195,5 @@ def build_hit(
         event_ts=min(leg.event_ts for leg in ordered),
         status="active",
         swap_spread=force_swap_spread or _is_swap_spread(structure_type, ordered, level),
+        capped=any(leg.notional_capped for leg in ordered),
     )

@@ -60,10 +60,16 @@ def _read(store_root: Path, table: str, day: date) -> Optional[pd.DataFrame]:
         return None
 
 
-def _counted_legs(legs: pd.DataFrame) -> pd.DataFrame:
-    """Active legs outside compression packages."""
+def _is_compressed(legs: pd.DataFrame) -> pd.Series:
     compressed = legs["package_legs"].fillna(0) > MAX_PACKAGE_LEGS
-    return legs[(legs["status"] == "active") & ~compressed]
+    if "compression" in legs.columns:
+        compressed = compressed | legs["compression"].fillna(False).astype(bool)
+    return compressed
+
+
+def _counted_legs(legs: pd.DataFrame) -> pd.DataFrame:
+    """Active legs outside compression/consolidation packages."""
+    return legs[(legs["status"] == "active") & ~_is_compressed(legs)]
 
 
 def _end_years(legs: pd.DataFrame) -> pd.Series:
@@ -169,6 +175,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "roll": r.structure_key in rolls_today,
             "switch": r.structure_key in switches_today,
             "swap_spread": bool(getattr(r, "swap_spread", False)),
+            "capped": bool(getattr(r, "capped", False)),
         }
         for r in meaningful.itertuples(index=False)
     ]
@@ -195,7 +202,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
                 point[field].append(int(value) if field == "legs" and value is not None else value)
         points.append(point)
 
-    excluded_compression = int(((legs["status"] == "active") & (legs["package_legs"].fillna(0) > MAX_PACKAGE_LEGS)).sum())
+    excluded_compression = int(((legs["status"] == "active") & _is_compressed(legs)).sum())
     swap_spreads = int(active["swap_spread"].sum()) if "swap_spread" in active.columns else 0
     return {
         "schema_version": SCHEMA_VERSION,

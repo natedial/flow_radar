@@ -58,8 +58,9 @@ One row per USD SOFR fixed/float swap as it traded, including legs that never ma
 | `package_price_notation` | int? | CFTC code: 1 monetary, 3 decimal, 4 bp. |
 | `package_spread` | float? | As reported, untouched. Some filers put a decimal spread in percent; see the structure's `level_source`. |
 | `package_spread_notation` | int? | CFTC code, as above. |
-| `package_legs` | int? | Number of legs in this leg's SDR package; null if not a package. Packages over 20 legs are compressions: stored, but never matched or counted. |
+| `package_legs` | int? | Number of legs in this leg's SDR package; null if not a package. Packages over 20 legs and seasoned consolidation packages are stored, but never matched or counted. |
 | `package_id` | string? | Identity of that package: `pkg-` plus the first 16 hex characters of the SHA-1 of its sorted leg keys. Legs sharing a `package_id` traded together. Null if not a package. |
+| `compression` | bool | True when the leg belongs to a compression or seasoned book-consolidation package (`package_legs > 20`, same-sector N-into-M seasoned consolidation, or ≥9-leg seasoned roll-up). Stored in `legs` but excluded from `structures` and manifest risk totals. |
 | `cleared` | string? | DTCC `Cleared` field, as reported (e.g. `Y`, `N`, `I`). |
 | `block` | bool | Reported as a block trade. |
 | `platform` | string? | DTCC `Platform identifier`, as reported, e.g. `TWSF`. |
@@ -92,6 +93,7 @@ One row per outright, spread or fly identified from active legs.
 | `n_legs` | int | 1, 2 or 3. |
 | `leg_keys` | string | `leg_key`s joined by `\|`, in ascending end-maturity order. Join to `legs` on these, or on `legs.structure_key`. |
 | `swap_spread` | bool | True for single-leg packages carrying a `package_spread` (SOFR swap vs off-SDR Treasury leg) or multi-leg packages whose `package_spread` disagrees with the SOFR leg-rate level (swap-spread curve boxes). |
+| `capped` | bool | True if any constituent leg had a CFTC-capped notional (trailing `+`), meaning reported size/DV01 may be a floor. |
 | `status` | string | `active`. Cancelled legs are never matched, so cancelled structures do not occur today. |
 
 ### level_source
@@ -110,7 +112,7 @@ One row per outright, spread or fly identified from active legs.
 
 - **Price legs, not structures.** Each leg row has dates, fixed rate, notional, upfront and execution time. That is everything needed to value it at a then-live curve, and to compare its traded rate (or upfront) with mid. The structure `level` is a convenience summary.
 - **Infer side per leg, then combine** using `leg_keys`. For a spread or fly, the leg order and `level_convention` say which leg is long and which is short.
-- **Use only `status == "active"` legs.** Exclude `package_legs > 20` from flow, the same way Flow Radar does.
+- **Use only `status == "active"` legs.** Exclude `compression == True` (packages over 20 legs and seasoned book consolidations) from flow, the same way Flow Radar does.
 - **Rolls and switches come tagged in the manifest:**
   - a roll is a two-leg spread whose legs end less than 0.3 years apart (within one IMM quarter);
   - a switch is two same-dates, same-notional outrights in one `package_id`.

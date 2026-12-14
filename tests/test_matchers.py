@@ -416,3 +416,112 @@ def test_split_fill_swap_spread_tagged_in_match_cluster(config_dv01) -> None:
     hits = match_cluster(fills, config_dv01)
     assert len(hits) == 2
     assert all(h.structure_type is StructureType.OUTRIGHT and h.swap_spread is True for h in hits)
+
+
+def test_allocated_block_fly_9_legs(config_dv01) -> None:
+    # 3 accounts trading the same 5y6y7y fly, largest account has a capped 6y belly
+    sizes = [
+        (40.0, 68.0, 30.0, False),
+        (120.0, 204.0, 88.0, False),
+        (360.0, 470.0, 265.0, True),  # 6y capped at 470mm+ (~$249k floor vs $324k true belly)
+    ]
+    legs = []
+    for i, (n5, n6, n7, belly_cap) in enumerate(sizes):
+        legs.extend([
+            make_leg(
+                leg_key=f"a5_{i}", tenor_label="5y", tenor_years=5.0,
+                effective_date=date(2026, 12, 14), expiration_date=date(2031, 12, 14),
+                notional_mm=n5, rate=4.50, dv01=n5 * 450.0,
+                package_indicator=True, package_key="pkg:allocfly", package_id="pkg-allocfly", package_legs=9,
+            ),
+            make_leg(
+                leg_key=f"a6_{i}", tenor_label="6y", tenor_years=6.0,
+                effective_date=date(2026, 12, 14), expiration_date=date(2032, 12, 14),
+                notional_mm=n6, notional_capped=belly_cap, rate=4.52, dv01=n6 * 530.0,
+                package_indicator=True, package_key="pkg:allocfly", package_id="pkg-allocfly", package_legs=9,
+            ),
+            make_leg(
+                leg_key=f"a7_{i}", tenor_label="7y", tenor_years=7.0,
+                effective_date=date(2026, 12, 14), expiration_date=date(2033, 12, 14),
+                notional_mm=n7, rate=4.56, dv01=n7 * 610.0,
+                package_indicator=True, package_key="pkg:allocfly", package_id="pkg-allocfly", package_legs=9,
+            ),
+        ])
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 3
+    assert all(h.structure_type is StructureType.FLY for h in hits)
+    assert [h.tenors for h in hits] == [("5y", "6y", "7y")] * 3
+
+
+def test_allocated_block_spread_12_legs(config_dv01) -> None:
+    # 6 accounts trading the same 2s5s spread
+    legs = []
+    for i, n5 in enumerate([20.0, 40.0, 80.0, 120.0, 200.0, 450.0]):
+        n2 = n5 * 450.0 / 190.0
+        legs.extend([
+            make_leg(
+                leg_key=f"s2_{i}", tenor_label="2y", tenor_years=2.0,
+                effective_date=date(2026, 12, 14), expiration_date=date(2028, 12, 14),
+                notional_mm=n2, rate=4.70, dv01=n2 * 190.0,
+                package_indicator=True, package_key="pkg:allocspr", package_id="pkg-allocspr", package_legs=12,
+            ),
+            make_leg(
+                leg_key=f"s5_{i}", tenor_label="5y", tenor_years=5.0,
+                effective_date=date(2026, 12, 14), expiration_date=date(2031, 12, 14),
+                notional_mm=n5, rate=4.55, dv01=n5 * 450.0,
+                package_indicator=True, package_key="pkg:allocspr", package_id="pkg-allocspr", package_legs=12,
+            ),
+        ])
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 6
+    assert all(h.structure_type is StructureType.SPREAD and h.tenors == ("2y", "5y") for h in hits)
+
+
+def test_multi_tenor_imm_roll_bundle_10_legs(config_dv01) -> None:
+    # 10-leg Dec26 -> Mar27 IMM roll bundle across 1y/2y/5y/10y/30y
+    specs = [
+        ("1y", 1.0, 500.0, 95.0),
+        ("2y", 2.0, 400.0, 190.0),
+        ("5y", 5.0, 300.0, 450.0),
+        ("10y", 10.0, 250.0, 850.0),
+        ("30y", 30.0, 100.0, 1700.0),
+    ]
+    legs = []
+    for label, yrs, n_mm, per_mm in specs:
+        y = int(yrs)
+        legs.extend([
+            make_leg(
+                leg_key=f"dec_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.0,
+                effective_date=date(2026, 12, 16), expiration_date=date(2026 + y, 12, 16),
+                notional_mm=n_mm, rate=4.50, dv01=n_mm * per_mm,
+                package_indicator=True, package_key="pkg:roll10", package_id="pkg-roll10", package_legs=10,
+            ),
+            make_leg(
+                leg_key=f"mar_{label}", tenor_label=label, tenor_years=yrs, forward_start_years=0.25,
+                effective_date=date(2027, 3, 17), expiration_date=date(2027 + y, 3, 17),
+                notional_mm=n_mm, rate=4.52, dv01=n_mm * per_mm * 0.99,
+                package_indicator=True, package_key="pkg:roll10", package_id="pkg-roll10", package_legs=10,
+            ),
+        ])
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 5
+    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert {h.tenors for h in hits} == {(s[0], s[0]) for s in specs}
+
+
+def test_unstructured_10_leg_package_stays_outrights(config_dv01) -> None:
+    # 10 distinct maturities with no IMM roll pairs -> must stay 10 outrights
+    tenors = [1, 2, 3, 4, 5, 7, 10, 15, 20, 30]
+    legs = [
+        make_leg(
+            leg_key=f"u_{y}", tenor_label=f"{y}y", tenor_years=float(y),
+            effective_date=date(2026, 12, 14), expiration_date=date(2026 + y, 12, 14),
+            notional_mm=100.0, rate=4.50, dv01=100.0 * y * 80.0,
+            package_indicator=True, package_key="pkg:unstruct10", package_id="pkg-unstruct10", package_legs=10,
+        )
+        for y in tenors
+    ]
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 10
+    assert all(h.structure_type is StructureType.OUTRIGHT for h in hits)
+

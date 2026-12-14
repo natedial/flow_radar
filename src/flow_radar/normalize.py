@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -61,6 +61,57 @@ _FIXED_PAY_FREQ_LEG2_COLS = ["Fixed rate payment frequency period-Leg 2"]
 _PRIME_BROKERAGE_COLS = ["Prime brokerage transaction indicator"]
 _POST_PRICED_COLS = ["Post-priced swap indicator"]
 
+_USED_COLS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        [
+            *_NOTIONAL_COLS,
+            *_NOTIONAL_2_COLS,
+            *_RATE_COLS,
+            *_SPREAD_COLS,
+            *_EFFECTIVE_COLS,
+            *_EXPIRATION_COLS,
+            *_UNDERLIER_COLS,
+            *_UPI_FISN_COLS,
+            *_CURRENCY_COLS,
+            *_CURRENCY_2_COLS,
+            *_PACKAGE_INDICATOR_COLS,
+            *_PACKAGE_PRICE_COLS,
+            *_PACKAGE_PRICE_NOTATION_COLS,
+            *_PACKAGE_SPREAD_COLS,
+            *_PACKAGE_SPREAD_NOTATION_COLS,
+            *_OTHER_TYPE_COLS,
+            *_OTHER_AMOUNT_COLS,
+            *_CLEARED_COLS,
+            *_BLOCK_COLS,
+            *_PLATFORM_COLS,
+            *_OPTION_TYPE_COLS,
+            *_OPTION_STYLE_COLS,
+            *_FIRST_EXERCISE_COLS,
+            *_OPTION_PREMIUM_COLS,
+            *_EMBEDDED_OPTION_COLS,
+            *_NOTIONAL_SCHEDULE_COLS,
+            *_FIXED_PAY_FREQ_LEG1_COLS,
+            *_FIXED_PAY_FREQ_LEG2_COLS,
+            *_PRIME_BROKERAGE_COLS,
+            *_POST_PRICED_COLS,
+            "first_event_ts",
+            "Event timestamp",
+            "first_execution_ts",
+            "Execution Timestamp",
+            "first_notional",
+            "Dissemination Identifier",
+            "Original Dissemination Identifier",
+            "leg_key",
+            "status",
+            "Action type",
+            "Event type",
+            "source_file_date",
+            "terminated_ts",
+            "termination_event",
+        ]
+    )
+)
+
 BENCHMARK_TENORS = {"1y", "2y", "3y", "4y", "5y", "7y", "10y", "12y", "15y", "20y", "30y"}
 
 # Plain USD SOFR fixed/float OIS — exclude basis ("vs"), term, averages, ISR.
@@ -91,24 +142,46 @@ class NormalizeResult:
         return sum(self.rejects.values())
 
 
-def _first(row: pd.Series, cols: list[str]) -> Any:
+def _is_missing(val: Any) -> bool:
+    if val is None or val is pd.NA:
+        return True
+    if isinstance(val, str):
+        return val == "" or val.isspace()
+    if isinstance(val, float):
+        return math.isnan(val)
+    if isinstance(val, (int, bool, date, datetime)):
+        return False
+    return bool(pd.isna(val))
+
+
+def _first(row: Mapping[str, Any], cols: list[str]) -> Any:
     for col in cols:
-        if col in row.index:
+        if col in row:
             val = row[col]
-            if val is not None and not (isinstance(val, float) and math.isnan(val)) and not pd.isna(val):
-                if str(val).strip() != "":
-                    return val
+            if not _is_missing(val):
+                return val
     return None
 
 
-def _text(row: pd.Series, cols: list[str]) -> Optional[str]:
+def _text(row: Mapping[str, Any], cols: list[str]) -> Optional[str]:
     val = _first(row, cols)
     return None if val is None else str(val).strip()
 
 
 def _parse_timestamp(value: Any) -> Optional[datetime]:
-    if value is None:
+    if _is_missing(value):
         return None
+    if isinstance(value, datetime):
+        if isinstance(value, pd.Timestamp):
+            value = value.to_pydatetime()
+        return value.astimezone(timezone.utc) if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        s = value.strip()
+        try:
+            dt = datetime.fromisoformat(s)
+            return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
     ts = pd.to_datetime(value, utc=True, errors="coerce")
     if pd.isna(ts):
         return None
@@ -116,8 +189,23 @@ def _parse_timestamp(value: Any) -> Optional[datetime]:
 
 
 def _parse_date(value: Any) -> Optional[date]:
-    if value is None:
+    if _is_missing(value):
         return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        s = value.strip()
+        if len(s) == 10 and s[4] == "-" and s[7] == "-":
+            try:
+                return date.fromisoformat(s)
+            except ValueError:
+                pass
+        try:
+            return datetime.fromisoformat(s).date()
+        except ValueError:
+            pass
     ts = pd.to_datetime(value, errors="coerce")
     if pd.isna(ts):
         return None
@@ -185,7 +273,7 @@ def tenor_from_days(days: int) -> tuple[float, str]:
     return years, f"{years:.1f}y"
 
 
-def _upfront(row: pd.Series) -> tuple[Optional[str], Optional[float]]:
+def _upfront(row: Mapping[str, Any]) -> tuple[Optional[str], Optional[float]]:
     kinds = _text(row, _OTHER_TYPE_COLS)
     if kinds is None:
         return None, None
@@ -218,20 +306,20 @@ def _canonical_number(value: Any) -> Optional[str]:
     return f"{num:.10g}"
 
 
-def _has_nonzero_float_spread(row: pd.Series) -> bool:
+def _has_nonzero_float_spread(row: Mapping[str, Any]) -> bool:
     for col in _SPREAD_COLS:
-        if col in row.index:
+        if col in row:
             val = _parse_float(row[col])
             if val is not None and abs(val) > 1e-9:
                 return True
     return False
 
 
-def _is_amortizing(row: pd.Series) -> bool:
+def _is_amortizing(row: Mapping[str, Any]) -> bool:
     for col in _NOTIONAL_SCHEDULE_COLS:
-        if col in row.index:
+        if col in row:
             raw = row[col]
-            if raw is None or pd.isna(raw):
+            if _is_missing(raw):
                 continue
             text = str(raw).strip()
             if ";" not in text:
@@ -242,7 +330,7 @@ def _is_amortizing(row: pd.Series) -> bool:
     return False
 
 
-def _is_option_or_cancellable(row: pd.Series) -> bool:
+def _is_option_or_cancellable(row: Mapping[str, Any]) -> bool:
     if (
         _text(row, _OPTION_TYPE_COLS) is not None
         or _text(row, _OPTION_STYLE_COLS) is not None
@@ -258,7 +346,7 @@ def _is_option_or_cancellable(row: pd.Series) -> bool:
     return False
 
 
-def _is_zero_coupon(row: pd.Series, tenor_years: float) -> bool:
+def _is_zero_coupon(row: Mapping[str, Any], tenor_years: float) -> bool:
     if tenor_years <= _ZERO_COUPON_MIN_YEARS:
         return False
     for cols in (_FIXED_PAY_FREQ_LEG1_COLS, _FIXED_PAY_FREQ_LEG2_COLS):
@@ -268,7 +356,7 @@ def _is_zero_coupon(row: pd.Series, tenor_years: float) -> bool:
     return False
 
 
-def _package_key(row: pd.Series, execution_ts: datetime) -> Optional[str]:
+def _package_key(row: Mapping[str, Any], execution_ts: datetime) -> Optional[str]:
     """Link legs of the same SDR package; None if not a package print."""
     if not _truthy(_first(row, _PACKAGE_INDICATOR_COLS)):
         return None
@@ -291,7 +379,7 @@ def _package_key(row: pd.Series, execution_ts: datetime) -> Optional[str]:
     return f"pkg:{plat}:noprice:{execution_ts.astimezone(timezone.utc).isoformat()}"
 
 
-def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
+def row_to_leg(row: Mapping[str, Any]) -> tuple[Optional[SwapLeg], Optional[str]]:
     """Return (leg, reject_reason) for one lifecycle-resolved trade row."""
     currency = _text(row, _CURRENCY_COLS)
     if currency is None or not _USD_RE.search(currency):
@@ -415,9 +503,18 @@ def row_to_leg(row: pd.Series) -> tuple[Optional[SwapLeg], Optional[str]]:
 
 
 def normalize_frame(trades: pd.DataFrame, *, dv01: Dv01Provider | None = None) -> NormalizeResult:
+    n_rows = len(trades)
+    if n_rows == 0:
+        return NormalizeResult(legs=[], rejects={}, rows_seen=0)
     legs: list[SwapLeg] = []
     rejects: Counter[str] = Counter()
-    for _, row in trades.iterrows():
+    present = [c for c in _USED_COLS if c in trades.columns]
+    if present:
+        cols = [trades[c].tolist() for c in present]
+        row_iter = (dict(zip(present, vals)) for vals in zip(*cols))
+    else:
+        row_iter = ({} for _ in range(n_rows))
+    for row in row_iter:
         leg, reason = row_to_leg(row)
         if leg is None:
             rejects[reason or "unknown"] += 1
@@ -425,7 +522,7 @@ def normalize_frame(trades: pd.DataFrame, *, dv01: Dv01Provider | None = None) -
         if dv01 is not None:
             leg = replace(leg, dv01=dv01.leg_dv01(leg.notional, leg.tenor_years, leg.forward_start_years))
         legs.append(leg)
-    return NormalizeResult(legs=legs, rejects=dict(rejects), rows_seen=len(trades))
+    return NormalizeResult(legs=legs, rejects=dict(rejects), rows_seen=n_rows)
 
 
 def is_benchmark_tenor(tenor_label: str) -> bool:

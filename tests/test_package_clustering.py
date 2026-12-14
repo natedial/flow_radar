@@ -169,7 +169,49 @@ def test_split_compressions_excludes_packages_over_twenty_legs() -> None:
 
     assert MAX_PACKAGE_LEGS == 20
     big = [_pkg_leg(i, "pkg:big") for i in range(21)]
-    small = [_pkg_leg(100 + i, "pkg:small") for i in range(20)]
+    # 20-leg unseasoned multi-tenor package (spread across 2y..10y): not a consolidation
+    small = [
+        make_leg(
+            leg_key=f"P{100 + i}",
+            event_ts=TS,
+            execution_ts=TS,
+            tenor_years=float(2 + (i % 9)),
+            tenor_label=f"{2 + (i % 9)}y",
+            package_key="pkg:small",
+        )
+        for i in range(20)
+    ]
     kept, excluded = split_compressions(size_packages(big + small + [_pkg_leg(999, None)]))
     assert {leg.leg_key for leg in excluded} == {leg.leg_key for leg in big}
     assert len(kept) == 21
+
+
+def test_seasoned_consolidation_excluded_while_mac_fly_kept() -> None:
+    from datetime import date
+    from flow_radar.cluster import size_packages, split_compressions
+
+    # 3 seasoned 10y IMMs rolled into 1 fresh 10y IMM (same sector, end_span = 1.0y) -> compression
+    consol = [
+        make_leg(leg_key="c1", event_ts=TS, execution_ts=TS, effective_date=date(2025, 12, 17),
+                 tenor_years=9.0, tenor_label="9y", package_key="pkg:consol"),
+        make_leg(leg_key="c2", event_ts=TS, execution_ts=TS, effective_date=date(2026, 3, 18),
+                 tenor_years=9.3, tenor_label="9.3y", package_key="pkg:consol"),
+        make_leg(leg_key="c3", event_ts=TS, execution_ts=TS, effective_date=date(2026, 6, 17),
+                 tenor_years=9.8, tenor_label="9.8y", package_key="pkg:consol"),
+        make_leg(leg_key="c4", event_ts=TS, execution_ts=TS, effective_date=date(2026, 7, 23),
+                 tenor_years=10.0, tenor_label="10y", package_key="pkg:consol"),
+    ]
+    # 3-leg MAC fly across 5y / 7y / 30y (seasoned IMM effective date, but wide 25y end_span) -> KEPT
+    mac_fly = [
+        make_leg(leg_key="m1", event_ts=TS, execution_ts=TS, effective_date=date(2026, 6, 17),
+                 tenor_years=5.0, tenor_label="5y", package_key="pkg:macfly"),
+        make_leg(leg_key="m2", event_ts=TS, execution_ts=TS, effective_date=date(2026, 6, 17),
+                 tenor_years=7.0, tenor_label="7y", package_key="pkg:macfly"),
+        make_leg(leg_key="m3", event_ts=TS, execution_ts=TS, effective_date=date(2026, 6, 17),
+                 tenor_years=29.9, tenor_label="29.9y", package_key="pkg:macfly"),
+    ]
+    kept, excluded = split_compressions(size_packages(consol + mac_fly))
+    assert {l.leg_key for l in excluded} == {"c1", "c2", "c3", "c4"}
+    assert all(l.compression is True for l in excluded)
+    assert {l.leg_key for l in kept} == {"m1", "m2", "m3"}
+    assert all(l.compression is False for l in kept)
