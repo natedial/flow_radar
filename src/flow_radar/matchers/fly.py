@@ -13,10 +13,12 @@ _ASYMMETRIC_WING_DIFF_CAP = 0.25
 
 
 def _is_roll_plus_distant(ordered: tuple[SwapLeg, ...]) -> bool:
-    """Reject a roll (<0.3y apart) paired with a distant leg (>=1.5y away) as a fly."""
+    """Reject a roll (<0.3y) + distant leg (>=1.5y), or >=1y legs sharing an end maturity (<0.15y gap)."""
     ends = [leg.forward_start_years + leg.tenor_years for leg in ordered]
     gap1, gap2 = ends[1] - ends[0], ends[2] - ends[1]
-    return min(gap1, gap2) < 0.3 and max(gap1, gap2) >= 1.5
+    if min(gap1, gap2) < 0.3 and max(gap1, gap2) >= 1.5:
+        return True
+    return all(leg.tenor_years >= 1.0 for leg in ordered) and min(gap1, gap2) < 0.15
 
 
 def try_match_fly(

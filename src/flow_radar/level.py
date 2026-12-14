@@ -141,6 +141,10 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, None)
 
     if not _agrees(candidate, leg_level):
+        # Exact 0.0 on a non-zero spread/fly is a common SDR placeholder (e.g. ISWV/BILT/TREU),
+        # not a swap-spread quote or rate disagreement.
+        if abs(candidate) <= 1e-9:
+            return LevelResult(leg_level, LevelSource.LEG_RATES, raw, None)
         return LevelResult(leg_level, LevelSource.LEG_RATES, raw, False)
     if abs(leg_level) < AGREEMENT_BAND_BP:
         # confirmed, but too close to zero to take package magnitude with leg sign: keep the exact leg level

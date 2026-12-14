@@ -583,3 +583,66 @@ def test_seven_leg_month_end_ladder_stays_outrights(config_dv01) -> None:
     assert all(h.structure_type is StructureType.OUTRIGHT for h in hits)
 
 
+def test_allocated_block_spread_tie_breaks_equal_dv01_by_rate(config_dv01) -> None:
+    # Equal-DV01 250mm+ allocations with reversed leg_key order must align by rate (-5.75bp each),
+    # and package_spread=0.0 placeholder must not flag swap_spread=True.
+    legs = [
+        make_leg(leg_key="a_20_hi", tenor_label="20y", tenor_years=20.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2046, 12, 15),
+                 notional_mm=250.0, notional_capped=True, rate=4.6675, dv01=350_000.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+        make_leg(leg_key="b_20_lo", tenor_label="20y", tenor_years=20.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2046, 12, 15),
+                 notional_mm=250.0, notional_capped=True, rate=4.6510, dv01=350_000.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+        make_leg(leg_key="c_20_sm", tenor_label="20y", tenor_years=20.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2046, 12, 15),
+                 notional_mm=62.0, rate=4.6675, dv01=86_800.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+        make_leg(leg_key="a_30_lo", tenor_label="30y", tenor_years=30.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2056, 12, 15),
+                 notional_mm=250.0, notional_capped=True, rate=4.5935, dv01=425_000.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+        make_leg(leg_key="b_30_hi", tenor_label="30y", tenor_years=30.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2056, 12, 15),
+                 notional_mm=250.0, notional_capped=True, rate=4.6100, dv01=425_000.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+        make_leg(leg_key="c_30_sm", tenor_label="30y", tenor_years=30.0,
+                 effective_date=date(2026, 12, 15), expiration_date=date(2056, 12, 15),
+                 notional_mm=50.0, rate=4.6100, dv01=85_000.0,
+                 package_indicator=True, package_spread=0.0, package_spread_notation=3,
+                 package_key="pkg:iswv8", package_id="pkg-iswv8", package_legs=6),
+    ]
+    hits = match_cluster(legs, config_dv01)
+    assert len(hits) == 3
+    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert all(h.level == pytest.approx(-5.75) for h in hits)
+    assert all(h.swap_spread is False for h in hits)
+
+
+def test_fly_rejects_duplicate_expiration_dates(config_dv01) -> None:
+    # Two legs sharing expiration_date=2052-11-15 must not match as a weighted butterfly
+    legs = [
+        make_leg(leg_key="f1", tenor_label="25.1y", tenor_years=25.1, forward_start_years=0.08,
+                 effective_date=date(2026, 12, 31), expiration_date=date(2052, 2, 15),
+                 notional_mm=130.0, rate=4.861, dv01=201_092.0, upfront_type="UFRO",
+                 package_indicator=True, package_key="pkg:dupexp", package_id="pkg-dupexp", package_legs=3),
+        make_leg(leg_key="f2", tenor_label="25.9y", tenor_years=25.9, forward_start_years=0.08,
+                 effective_date=date(2026, 12, 31), expiration_date=date(2052, 11, 15),
+                 notional_mm=170.0, rate=4.624, dv01=266_792.0, upfront_type="UFRO",
+                 package_indicator=True, package_key="pkg:dupexp", package_id="pkg-dupexp", package_legs=3),
+        make_leg(leg_key="f3", tenor_label="26y", tenor_years=26.0, forward_start_years=0.0,
+                 effective_date=date(2026, 9, 30), expiration_date=date(2052, 11, 15),
+                 notional_mm=36.0, rate=4.485, dv01=56_880.0, upfront_type="UFRO",
+                 package_indicator=True, package_key="pkg:dupexp", package_id="pkg-dupexp", package_legs=3),
+    ]
+    hits = match_cluster(legs, config_dv01)
+    assert all(h.structure_type is not StructureType.FLY for h in hits)
+
+
+

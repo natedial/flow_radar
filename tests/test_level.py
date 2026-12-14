@@ -185,3 +185,12 @@ def test_percent_reading_does_not_remove_a_near_zero_leg_level() -> None:
     assert r.level == pytest.approx(0.3)
     # the percent reading still confirms it, so the report counts it as agreeing
     assert r.package_agrees is True
+
+
+def test_zero_package_placeholder_on_nonzero_spread_is_not_disagreement() -> None:
+    legs = spread((4.6675, 4.6100), pkg_spread=0.0, pkg_spread_notation=3)
+    r = source_level(StructureType.SPREAD, legs)
+    assert r.source is LevelSource.LEG_RATES
+    assert r.level == pytest.approx(-5.75)
+    assert r.package_agrees is None
+

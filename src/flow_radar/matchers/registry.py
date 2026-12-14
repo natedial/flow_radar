@@ -84,7 +84,7 @@ def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[Str
 
     buckets = sorted(by_mat.values(), key=lambda b: leg_order_key(b[0]))
     for bucket in buckets:
-        bucket.sort(key=lambda leg: (leg.dv01, leg.leg_key))
+        bucket.sort(key=lambda leg: (leg.dv01, leg.fixed_rate_pct or 0.0, leg.leg_key))
 
     hits: list[StructureHit] = []
     leftovers: list[SwapLeg] = []
