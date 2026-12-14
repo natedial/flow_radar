@@ -89,6 +89,24 @@ One small JSON file per New York date, for an agent to read without opening Parq
 
 No side, sector or pressure judgement: the manifest only filters and totals the store. `schema_version` changes if the shape does.
 
+## Flow briefs (`flow-radar brief`)
+
+Render desk-ready Daily EOD or Intraday Markdown flow briefs directly from the store, in gross-only mode today or signed net DV01 mode when an optional side-enrichment file is supplied:
+
+```bash
+# Daily EOD brief (gross-only mode)
+flow-radar brief --date 2026-12-11 --store data
+
+# Intraday update as of 12:00 ET (session pace vs 5d avg + last 2h impulse)
+flow-radar brief --date 2026-12-11 --as-of 12:00 --window 2h --store data
+
+# Signed net-flow mode with external side-enrichment (.parquet, .csv, or .json)
+flow-radar brief --date 2026-12-11 --sides sides.parquet -o brief.md
+```
+
+- **Sectors** (mapped at each leg's end maturity): Front (`<=2y`), Belly (`3–7y`), 10y (`8–12y`), Long/Ultra (`15y+`). Headline tables exclude compressions, cancelled legs, rolls (`<0.6y`), and switches; rolls, switches, and swap spreads are summarized separately.
+- **Optional `--sides` schema:** `structure_key`, `side` (`"pay"` / `"rec"` / `"unknown"`), and optional `mid_level`, `edge_bp`, `side_confidence`. Sign convention: `+` = paid fixed / steepener / paid belly; `-` = received fixed / flattener / received belly, decomposed onto constituent legs so total duration is conserved across sectors.
+
 ## DV01 and the meaningful flag
 
 [`config/dv01_static.yaml`](config/dv01_static.yaml) holds DV01 in USD per bp per 1mm notional by maturity, interpolated linearly for any maturity. A forward start uses DV01(start + tenor) − DV01(start). `meaningful` is true when a structure's DV01 is at least `meaningful_cutoff_usd` ($200,000/bp).
