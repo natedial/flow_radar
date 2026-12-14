@@ -112,11 +112,20 @@ def switch_keys(legs: pd.DataFrame) -> set[str]:
     return set(pkg.loc[paired, "structure_key"])
 
 
-_FIELDS = ("dv01", "legs", "meaningful_dv01", "roll_dv01", "switch_dv01")
+_FIELDS = ("dv01", "legs", "meaningful_dv01", "roll_dv01", "switch_dv01", "swap_spread_dv01")
+
+
+def _swap_spread_keys(structures: Optional[pd.DataFrame]) -> set[str]:
+    if structures is None or "swap_spread" not in structures.columns:
+        return set()
+    active_ss = structures[(structures["status"] == "active") & structures["swap_spread"].fillna(False).astype(bool)]
+    return set(active_ss["structure_key"])
 
 
 def _risk_for_day(
-    legs: Optional[pd.DataFrame], meaningful_keys: set[str]
+    legs: Optional[pd.DataFrame],
+    meaningful_keys: set[str],
+    swap_spread_keys: set[str],
 ) -> Optional[dict[str, dict[str, float]]]:
     if legs is None:
         return None
@@ -133,6 +142,8 @@ def _risk_for_day(
             cell["roll_dv01"] += float(dv01)
         if isinstance(key, str) and key in switches:
             cell["switch_dv01"] += float(dv01)
+        if isinstance(key, str) and key in swap_spread_keys:
+            cell["swap_spread_dv01"] += float(dv01)
     return out
 
 
@@ -182,16 +193,17 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
 
     days = business_days_ending(day, history_days)
     keys_today = set(meaningful["structure_key"])
+    ss_keys_today = _swap_spread_keys(structures)
     per_day = []
     for d in days:
         if d == day:
-            per_day.append(_risk_for_day(legs, keys_today))
+            per_day.append(_risk_for_day(legs, keys_today, ss_keys_today))
             continue
         d_structures, d_legs = _read(store_root, "structures", d), _read(store_root, "legs", d)
         d_keys = set() if d_structures is None else set(
             d_structures.loc[(d_structures["status"] == "active") & (d_structures["dv01"] >= cutoff), "structure_key"]
         )
-        per_day.append(_risk_for_day(d_legs, d_keys))
+        per_day.append(_risk_for_day(d_legs, d_keys, _swap_spread_keys(d_structures)))
 
     points = []
     for tenor in TENOR_POINTS:
@@ -204,6 +216,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
 
     excluded_compression = int(((legs["status"] == "active") & _is_compressed(legs)).sum())
     swap_spreads = int(active["swap_spread"].sum()) if "swap_spread" in active.columns else 0
+    capped_count = int(active["capped"].sum()) if "capped" in active.columns else 0
     return {
         "schema_version": SCHEMA_VERSION,
         "date": day.isoformat(),
@@ -218,6 +231,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "rolls": len(rolls_today & set(active["structure_key"])),
             "switches": len(switches_today & set(active["structure_key"])) // 2,
             "swap_spreads": swap_spreads,
+            "capped": capped_count,
             "excluded": {
                 "compression_legs": excluded_compression,
                 "cancelled_legs": int((legs["status"] == "cancelled").sum()),

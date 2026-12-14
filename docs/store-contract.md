@@ -60,7 +60,7 @@ One row per USD SOFR fixed/float swap as it traded, including legs that never ma
 | `package_spread_notation` | int? | CFTC code, as above. |
 | `package_legs` | int? | Number of legs in this leg's SDR package; null if not a package. Packages over 20 legs and seasoned consolidation packages are stored, but never matched or counted. |
 | `package_id` | string? | Identity of that package: `pkg-` plus the first 16 hex characters of the SHA-1 of its sorted leg keys. Legs sharing a `package_id` traded together. Null if not a package. |
-| `compression` | bool | True when the leg belongs to a compression or seasoned book-consolidation package (`package_legs > 20`, same-sector N-into-M seasoned consolidation, or ≥9-leg seasoned roll-up). Stored in `legs` but excluded from `structures` and manifest risk totals. |
+| `compression` | bool | True when the leg belongs to a compression or book-consolidation package (`package_legs > 20`, same-sector N-into-M seasoned consolidation, multi-coupon `UFRO` IMM roll consolidation, or ≥9-leg seasoned roll-up). Stored in `legs` but excluded from `structures` and manifest risk totals. |
 | `cleared` | string? | DTCC `Cleared` field, as reported (e.g. `Y`, `N`, `I`). |
 | `block` | bool | Reported as a block trade. |
 | `platform` | string? | DTCC `Platform identifier`, as reported, e.g. `TWSF`. |

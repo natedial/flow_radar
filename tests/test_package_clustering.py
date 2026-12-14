@@ -215,3 +215,46 @@ def test_seasoned_consolidation_excluded_while_mac_fly_kept() -> None:
     assert all(l.compression is True for l in excluded)
     assert {l.leg_key for l in kept} == {"m1", "m2", "m3"}
     assert all(l.compression is False for l in kept)
+
+
+def test_ufro_multi_coupon_imm_consolidation_excluded_while_allocated_roll_kept() -> None:
+    from datetime import date
+    from flow_radar.cluster import size_packages, split_compressions
+
+    # Multi-tenor N-into-1 UFRO IMM roll consolidation (upcoming Dec IMM -> Mar IMM, multiple legacy coupons)
+    consol = [
+        make_leg(leg_key="u1", event_ts=TS, execution_ts=TS, effective_date=date(2026, 12, 16),
+                 expiration_date=date(2036, 12, 16), tenor_years=10.0, tenor_label="10y",
+                 forward_start_years=0.0, rate=4.67, upfront_type="UFRO", package_key="pkg:uconsol"),
+        make_leg(leg_key="u2", event_ts=TS, execution_ts=TS, effective_date=date(2026, 12, 16),
+                 expiration_date=date(2036, 12, 16), tenor_years=10.0, tenor_label="10y",
+                 forward_start_years=0.0, rate=4.79, upfront_type="UFRO", package_key="pkg:uconsol"),
+        make_leg(leg_key="u3", event_ts=TS, execution_ts=TS, effective_date=date(2027, 3, 17),
+                 expiration_date=date(2037, 3, 17), tenor_years=10.0, tenor_label="10y",
+                 forward_start_years=0.25, rate=4.62, upfront_type="UFRO", package_key="pkg:uconsol"),
+        make_leg(leg_key="u4", event_ts=TS, execution_ts=TS, effective_date=date(2026, 12, 16),
+                 expiration_date=date(2056, 12, 16), tenor_years=30.0, tenor_label="30y",
+                 forward_start_years=0.0, rate=4.75, upfront_type="UFRO", package_key="pkg:uconsol"),
+        make_leg(leg_key="u5", event_ts=TS, execution_ts=TS, effective_date=date(2026, 12, 16),
+                 expiration_date=date(2056, 12, 16), tenor_years=30.0, tenor_label="30y",
+                 forward_start_years=0.0, rate=4.85, upfront_type="UFRO", package_key="pkg:uconsol"),
+        make_leg(leg_key="u6", event_ts=TS, execution_ts=TS, effective_date=date(2027, 3, 17),
+                 expiration_date=date(2057, 3, 17), tenor_years=30.0, tenor_label="30y",
+                 forward_start_years=0.25, rate=4.71, upfront_type="UFRO", package_key="pkg:uconsol"),
+    ]
+    # Clean 3-account allocated 1-rate IMM roll (same single coupon on Dec, same single coupon on Mar) -> KEPT
+    alloc_roll = [
+        make_leg(leg_key=f"ar_d{i}", event_ts=TS, execution_ts=TS, effective_date=date(2026, 12, 16),
+                 expiration_date=date(2030, 12, 16), tenor_years=4.0, tenor_label="4y",
+                 forward_start_years=0.0, notional_mm=n, rate=4.536, upfront_type="UFRO", package_key="pkg:aroll")
+        for i, n in enumerate([10.0, 20.0, 40.0])
+    ] + [
+        make_leg(leg_key=f"ar_m{i}", event_ts=TS, execution_ts=TS, effective_date=date(2027, 3, 17),
+                 expiration_date=date(2031, 3, 17), tenor_years=4.0, tenor_label="4y",
+                 forward_start_years=0.25, notional_mm=n, rate=4.533, upfront_type="UFRO", package_key="pkg:aroll")
+        for i, n in enumerate([10.0, 20.0, 40.0])
+    ]
+    kept, excluded = split_compressions(size_packages(consol + alloc_roll))
+    assert {l.leg_key for l in excluded} == {l.leg_key for l in consol}
+    assert {l.leg_key for l in kept} == {l.leg_key for l in alloc_roll}
+

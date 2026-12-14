@@ -16,10 +16,12 @@ NEW_YORK = ZoneInfo("America/New_York")
 MAX_PACKAGE_LEGS = 20
 
 # Same-sector N-into-M book consolidations (e.g. 3 seasoned IMM swaps rolled into
-# 1 fresh IMM swap) and large seasoned portfolio roll-ups carry near-zero net
-# directional risk and are treated as compressions rather than market-impact flow.
+# 1 fresh IMM swap), multi-coupon UFRO IMM roll consolidations, and large seasoned
+# portfolio roll-ups carry near-zero net directional risk and are treated as
+# compressions rather than market-impact flow.
 CONSOLIDATION_MAX_END_SPAN_YEARS = 1.5
 CONSOLIDATION_LARGE_MIN_LEGS = 9
+UFRO_CONSOLIDATION_MAX_GAP_YEARS = 0.35
 
 # A large package is often published over consecutive seconds; legs with the
 # same package key this close together belong to one package.
@@ -44,13 +46,65 @@ def _is_seasoned(leg: SwapLeg) -> bool:
     return leg.effective_date < leg.execution_ts.astimezone(NEW_YORK).date()
 
 
+def _is_ufro_consolidation(run: list[SwapLeg]) -> bool:
+    """True when every tenor bucket is a multi-coupon UFRO roll consolidation (e.g. N Dec IMM -> M Mar IMM)."""
+    if len(run) < 3:
+        return False
+    if any(leg.upfront_type != "UFRO" or leg.tenor_years < 1.0 for leg in run):
+        return False
+
+    by_tenor: dict[str, list[SwapLeg]] = defaultdict(list)
+    for leg in run:
+        by_tenor[leg.tenor_label].append(leg)
+
+    buckets: list[list[SwapLeg]] = []
+    for members in by_tenor.values():
+        ordered = sorted(members, key=lambda l: l.forward_start_years + l.tenor_years)
+        cur: list[SwapLeg] = []
+        for leg in ordered:
+            end_y = leg.forward_start_years + leg.tenor_years
+            if cur and (end_y - (cur[-1].forward_start_years + cur[-1].tenor_years)) > UFRO_CONSOLIDATION_MAX_GAP_YEARS:
+                buckets.append(cur)
+                cur = [leg]
+            else:
+                cur.append(leg)
+        if cur:
+            buckets.append(cur)
+
+    for bucket in buckets:
+        if len(bucket) < 3:
+            return False
+        end_span = (bucket[-1].forward_start_years + bucket[-1].tenor_years) - (
+            bucket[0].forward_start_years + bucket[0].tenor_years
+        )
+        if end_span > UFRO_CONSOLIDATION_MAX_GAP_YEARS:
+            return False
+        by_dates: dict[tuple, list[SwapLeg]] = defaultdict(list)
+        for leg in bucket:
+            by_dates[(leg.effective_date, leg.expiration_date)].append(leg)
+        if len(by_dates) < 2:
+            return False
+        # Require at least one date-group with >=2 distinct legacy coupons;
+        # a clean allocated 1-rate roll (all legs at one rate per date) is NOT a consolidation.
+        has_multi_coupon = any(
+            len({round(l.fixed_rate_pct, 6) for l in legs_on_date if l.fixed_rate_pct is not None}) >= 2
+            for legs_on_date in by_dates.values()
+            if len(legs_on_date) >= 2
+        )
+        if not has_multi_coupon:
+            return False
+    return True
+
+
 def is_compression_package(run: list[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS) -> bool:
-    """Whether a package is a book compression or seasoned consolidation roll."""
+    """Whether a package is a book compression or seasoned/UFRO consolidation roll."""
     n = len(run)
     if n > max_legs:
         return True
     if n < 3:
         return False
+    if _is_ufro_consolidation(run):
+        return True
     n_seasoned = sum(1 for leg in run if _is_seasoned(leg))
     ends = [leg.forward_start_years + leg.tenor_years for leg in run]
     end_span = max(ends) - min(ends)

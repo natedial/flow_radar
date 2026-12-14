@@ -13,9 +13,10 @@ from flow_radar.models import StructureHit, StructureType, SwapLeg
 from flow_radar.normalize import is_benchmark_tenor
 
 # Above this leg count, general combinatorial fly/spread matching invents false
-# packages; structured 9-20 leg packages (allocated blocks and IMM roll bundles)
-# are handled deterministically without combinatorial search.
-MAX_PACKAGE_MATCH_LEGS = 8
+# packages (e.g. cross-IMM flies out of roll bundles or arbitrary spreads out of
+# maturity ladders); structured 5-20 leg packages (allocated blocks and IMM roll
+# bundles) are handled deterministically without combinatorial search.
+MAX_PACKAGE_MATCH_LEGS = 4
 _ROLL_MAX_GAP_YEARS = 0.3
 
 _FOUR_LEG_PAIRINGS = (
@@ -109,21 +110,30 @@ def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[Str
 
 
 def _match_roll_bundle(group: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
-    """Match a multi-tenor IMM roll bundle: same-tenor pairs ending < 0.3y apart."""
-    by_tenor: dict[str, list[SwapLeg]] = defaultdict(list)
-    for leg in group:
-        by_tenor[leg.tenor_label].append(leg)
+    """Match a multi-tenor IMM roll bundle: same-sector pairs ending < 0.3y apart."""
+    ordered_legs = sorted(group, key=lambda l: (l.forward_start_years + l.tenor_years, l.leg_key))
+    bands: list[list[SwapLeg]] = []
+    for leg in ordered_legs:
+        end_y = leg.forward_start_years + leg.tenor_years
+        if bands and (end_y - (bands[-1][-1].forward_start_years + bands[-1][-1].tenor_years)) < _ROLL_MAX_GAP_YEARS:
+            bands[-1].append(leg)
+        else:
+            bands.append([leg])
 
     roll_hits: list[StructureHit] = []
     leftovers: list[SwapLeg] = []
-    for bucket in by_tenor.values():
+    for bucket in bands:
         remaining = list(bucket)
         while len(remaining) >= 2:
             best: tuple[bool, float, tuple[SwapLeg, SwapLeg]] | None = None
             for pair in combinations(remaining, 2):
+                if pair[0].effective_date == pair[1].effective_date:
+                    continue
                 end0 = pair[0].forward_start_years + pair[0].tenor_years
                 end1 = pair[1].forward_start_years + pair[1].tenor_years
                 if abs(end0 - end1) >= _ROLL_MAX_GAP_YEARS:
+                    continue
+                if abs(pair[0].tenor_years - pair[1].tenor_years) >= _ROLL_MAX_GAP_YEARS:
                     continue
                 res = match_spread_pair(
                     pair, dv01, same_start=False, allow_capped=True, allow_all_capped=True
@@ -219,7 +229,7 @@ def match_cluster(
     """Identify structures within one cluster (richest first).
 
     Legs are partitioned by SDR package_id/package_key (linked) or by
-    (execution_ts, platform, cleared) (unlinked). Linked packages of 9-20 legs
+    (execution_ts, platform, cleared) (unlinked). Linked packages of 5-20 legs
     check for allocated 2/3-maturity blocks or multi-tenor IMM roll bundles
     before falling back to outrights; packages over 20 legs emit as outrights only.
     """

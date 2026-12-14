@@ -241,3 +241,30 @@ def test_split_fill_swap_spread_is_not_tagged_as_switch(tmp_path: Path) -> None:
     m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=1_000)
     assert m["counts"]["switches"] == 0
     assert all(r["switch"] is False for r in m["meaningful_structures"])
+
+
+def test_swap_spread_and_capped_surfaced_in_manifest(tmp_path: Path) -> None:
+    legs = [
+        make_leg(
+            leg_key="SS1", tenor_label="10y", tenor_years=10.0, notional_mm=470, notional_capped=True,
+            rate=4.586, dv01=399_500.0, package_indicator=True, package_legs=1, package_id="pkg-ss1",
+            package_spread=-0.0039, package_spread_notation=3,
+        ),
+        make_leg(
+            leg_key="PLAIN", tenor_label="10y", tenor_years=10.0, notional_mm=250, notional_capped=False,
+            rate=4.60, dv01=212_500.0,
+        ),
+    ]
+    m = build_manifest(_store_with_outrights(tmp_path, legs), D21, cutoff=200_000)
+    by_size = {r["size_mm"]: r for r in m["meaningful_structures"]}
+    assert by_size[470.0]["swap_spread"] is True
+    assert by_size[470.0]["capped"] is True
+    assert by_size[250.0]["swap_spread"] is False
+    assert by_size[250.0]["capped"] is False
+
+    ten = _point(m, "10y")
+    assert ten["swap_spread_dv01"][-1] == pytest.approx(399_500.0)
+    assert ten["dv01"][-1] == pytest.approx(399_500.0 + 212_500.0)
+    assert m["counts"]["swap_spreads"] == 1
+    assert m["counts"]["capped"] == 1
+
