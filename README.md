@@ -82,6 +82,9 @@ The package's own signed value is kept in `raw_package_value`. Package notation 
 One small JSON file per New York date, for an agent to read without opening Parquet. Rebuild one with `flow-radar manifest --date YYYY-MM-DD`.
 
 - `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, `roll`, `switch`, `swap_spread`, and `capped`.
+- `patterns`: flagged client-behavior patterns for spotting growing pockets of dealer imbalance, with multi-day continuation totals across the history window:
+  - `west_coast`: repeat-coupon institutional outright clips (`>= 1y`) on the exact same `(effective_date, expiration_date, fixed_rate_pct)` across multiple timestamps (`>= 2` clips `>= $100k/bp`, `>= $300k/bp` total), excluding standard quarter-point IMM MAC swaps and swap spreads.
+  - `pod_shop`: staggered forward-vs-forward curve spreads and flies where all legs start `>= 1y` forward with distinct forward starts (e.g. `3y2y/5y5y`, `10y10y/20y20y`, `11y5y/16y5y/21y5y Fly`).
 - `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01`, `switch_dv01`, and `swap_spread_dv01` are the parts of each point's DV01 that come from rolls, switches, and swap spreads.
 - `roll`: a two-leg spread whose legs end less than 0.6 years apart (up to two IMM quarters — e.g. Dec→Mar or Dec→Jun IMM rolls, or a seasoned 30y against a new 30y). The legs largely offset, so rolls are tagged, never dropped.
 - `switch`: one of two outrights traded in one package (`package_id`) with the same dates and notional at different coupons (a coupon switch). The pair nets to about no rate risk, so it is tagged the same way.
@@ -105,6 +108,7 @@ flow-radar brief --date 2026-12-11 --sides sides.parquet -o brief.md
 ```
 
 - **Sectors** (mapped at each leg's end maturity): Front (`<=2y`), Belly (`3–7y`), 10y (`8–12y`), Long/Ultra (`15y+`). Headline tables exclude compressions, cancelled legs, rolls (`<0.6y`), and switches; rolls, switches, and swap spreads are summarized separately.
+- **Client Flow Patterns:** flags `West Coast` (repeat-coupon clips) and `Pod Shop` (staggered forward-space spreads/flies) with multi-day cumulative DV01, intraday recent-window clip counts, and net bias when `--sides` is supplied.
 - **Optional `--sides` schema:** `structure_key`, `side` (`"pay"` / `"rec"` / `"unknown"`), and optional `mid_level`, `edge_bp`, `side_confidence`. Sign convention: `+` = paid fixed / steepener / paid belly; `-` = received fixed / flattener / received belly, decomposed onto constituent legs so total duration is conserved across sectors.
 
 ## DV01 and the meaningful flag

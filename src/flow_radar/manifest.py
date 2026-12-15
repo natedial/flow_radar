@@ -195,11 +195,14 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
     keys_today = set(meaningful["structure_key"])
     ss_keys_today = _swap_spread_keys(structures)
     per_day = []
+    prior_days: list[tuple[pd.DataFrame, pd.DataFrame]] = []
     for d in days:
         if d == day:
             per_day.append(_risk_for_day(legs, keys_today, ss_keys_today))
             continue
         d_structures, d_legs = _read(store_root, "structures", d), _read(store_root, "legs", d)
+        if d_legs is not None and d_structures is not None:
+            prior_days.append((d_legs, d_structures))
         d_keys = set() if d_structures is None else set(
             d_structures.loc[(d_structures["status"] == "active") & (d_structures["dv01"] >= cutoff), "structure_key"]
         )
@@ -214,6 +217,9 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
                 point[field].append(int(value) if field == "legs" and value is not None else value)
         points.append(point)
 
+    from flow_radar.patterns import detect_patterns
+
+    pattern_hits = detect_patterns(legs, structures, prior_days=prior_days)
     excluded_compression = int(((legs["status"] == "active") & _is_compressed(legs)).sum())
     swap_spreads = int(active["swap_spread"].sum()) if "swap_spread" in active.columns else 0
     capped_count = int(active["capped"].sum()) if "capped" in active.columns else 0
@@ -223,6 +229,7 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
         "meaningful_cutoff_usd": cutoff,
         "dv01_note": "gross USD per bp; no side; each leg at its end date",
         "meaningful_structures": rows,
+        "patterns": [hit.to_dict() for hit in pattern_hits],
         "risk_by_tenor": {"dates": [d.isoformat() for d in days], "points": points},
         "counts": {
             "structures": {k: int(v) for k, v in active["structure_type"].value_counts().sort_index().items()},
