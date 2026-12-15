@@ -24,6 +24,19 @@ NOTIONAL = "Notional amount-Leg 1"
 
 TERMS_ACTIONS = {"NEWT", "MODI", "CORR"}
 
+# Older file vintages spell the leg-1 notional differently; normalize.py accepts
+# the same aliases, so lifecycle must too.
+_NOTIONAL_ALIASES = ("Notional Amount 1", "Notional amount 1")
+
+
+def _canonical_columns(df: pd.DataFrame) -> pd.DataFrame:
+    if NOTIONAL in df.columns:
+        return df
+    for alias in _NOTIONAL_ALIASES:
+        if alias in df.columns:
+            return df.assign(**{NOTIONAL: df[alias]})
+    return df.assign(**{NOTIONAL: pd.Series(pd.NA, index=df.index, dtype=object)})
+
 
 @dataclass
 class LifecycleResult:
@@ -72,7 +85,7 @@ def resolve_lifecycle(df: pd.DataFrame) -> LifecycleResult:
             out[col] = pd.Series(dtype=object)
         return LifecycleResult(trades=out)
 
-    df = df.reset_index(drop=True)
+    df = _canonical_columns(df.reset_index(drop=True))
     ids = df[ID].astype(str).tolist()
     origs = df[ORIG].tolist()
     parent: dict[str, str | None] = {}
