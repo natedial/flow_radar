@@ -139,3 +139,22 @@ def test_mixed_fractional_second_timestamps_sort_chronologically() -> None:
     )
     row = resolve_lifecycle(df).trades.iloc[0]
     assert row["Fixed rate-Leg 1"] == "0.0415"
+
+
+def test_older_vintage_notional_column_is_accepted() -> None:
+    df = frame(
+        ("1", None, "NEWT", "TRAD", "2026-01-05T15:00:00Z", "2026-01-05T15:00:00Z", "100000000", "0.04", None),
+        ("2", "1", "CORR", "TRAD", "2026-01-05T15:05:00Z", "2026-01-05T15:00:00Z", "150000000", "0.04", None),
+    ).rename(columns={"Notional amount-Leg 1": "Notional Amount 1"})
+    out = resolve_lifecycle(df).trades
+    assert len(out) == 1
+    assert out.loc[0, "first_notional"] == "150000000"
+
+
+def test_missing_notional_column_does_not_crash() -> None:
+    df = frame(
+        ("1", None, "NEWT", "TRAD", "2026-01-05T15:00:00Z", "2026-01-05T15:00:00Z", "100000000", "0.04", None),
+    ).drop(columns=["Notional amount-Leg 1"])
+    out = resolve_lifecycle(df).trades
+    assert len(out) == 1
+    assert pd.isna(out.loc[0, "first_notional"])

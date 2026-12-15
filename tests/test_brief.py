@@ -214,3 +214,31 @@ def test_intraday_brief_windowing_and_cli(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert out_file.read_text() == res.output
     assert "USD SOFR Intraday Flow" in out_file.read_text()
+
+
+def test_history_average_excludes_the_briefed_day(tmp_path: Path) -> None:
+    from flow_radar.brief import _history_sector_averages
+
+    store, _ = _sample_store(tmp_path)
+    # Only D21 is in the store, so there is no history before it.
+    avg_sec, avg_total, avg_full_day = _history_sector_averages(store, D21, 5)
+    assert avg_total == 0.0
+    assert avg_full_day == 0.0
+    assert all(v == 0.0 for v in avg_sec.values())
+
+
+def test_history_average_uses_prior_business_days(tmp_path: Path) -> None:
+    import shutil
+
+    from flow_radar.brief import _history_sector_averages
+
+    store, _ = _sample_store(tmp_path)
+    prior = date(2026, 7, 20)  # the Monday before D21
+    for table in ("legs", "structures"):
+        shutil.copytree(store / table / f"date={D21.isoformat()}", store / table / f"date={prior.isoformat()}")
+    _, avg_d21, _ = _history_sector_averages(store, D21, 5)
+    _, avg_d22, _ = _history_sector_averages(store, date(2026, 7, 22), 5)
+    # From D22 both days are history and identical, so the average equals one day's clean risk;
+    # from D21 only the Monday counts, so the averages match.
+    assert avg_d21 > 0
+    assert avg_d22 == pytest.approx(avg_d21)
