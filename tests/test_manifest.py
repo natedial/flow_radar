@@ -81,6 +81,7 @@ def test_manifest_from_fixture_store(fixture_store: Path) -> None:
 
     assert m["counts"]["structures"]["fly"] >= 1
     assert sum(m["counts"]["level_sources"].values()) == sum(m["counts"]["structures"].values())
+    assert isinstance(m["patterns"], list)
 
 
 def test_forward_start_lands_at_its_end_date(tmp_path: Path) -> None:

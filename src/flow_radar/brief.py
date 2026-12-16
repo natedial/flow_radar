@@ -28,6 +28,7 @@ import pandas as pd
 
 from flow_radar.fetch.dtcc import business_days_ending
 from flow_radar.manifest import _counted_legs, _end_years, _is_compressed, roll_keys, switch_keys
+from flow_radar.patterns import PatternHit, detect_patterns
 from flow_radar.store import read_partition
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -367,12 +368,15 @@ def _history_sector_averages(
     days = business_days_ending(day - timedelta(days=1), max(1, history_days))
     sec_totals = {s: 0.0 for s in SECTORS}
     full_day_total = 0.0
+    prior_days: list[tuple[pd.DataFrame, pd.DataFrame]] = []
     n_days = 0
     for d in days:
         l_raw = _read_optional(store_root, "legs", d)
         s_raw = _read_optional(store_root, "structures", d)
         if l_raw is None or s_raw is None:
             continue
+        if d != day:
+            prior_days.append((l_raw, s_raw))
         prep = _prepare_day(l_raw, s_raw)
         clean_all = prep.legs[prep.legs["is_clean"]] if not prep.legs.empty else prep.legs
         full_day_total += float(clean_all["dv01"].sum()) if not clean_all.empty else 0.0
@@ -381,9 +385,58 @@ def _history_sector_averages(
             sec_totals[sec] += float(scoped[scoped["sector"] == sec]["dv01"].sum()) if not scoped.empty else 0.0
         n_days += 1
     if n_days == 0:
-        return {s: 0.0 for s in SECTORS}, 0.0, 0.0
+        return {s: 0.0 for s in SECTORS}, 0.0, 0.0, prior_days
     avg_sec = {s: sec_totals[s] / n_days for s in SECTORS}
-    return avg_sec, sum(avg_sec.values()), full_day_total / n_days
+    return avg_sec, sum(avg_sec.values()), full_day_total / n_days, prior_days
+
+
+def _signed_map(structs: pd.DataFrame) -> dict[str, float]:
+    if structs.empty or "signed_dv01" not in structs.columns:
+        return {}
+    valid = structs[structs["signed_dv01"].notna()]
+    return dict(zip(valid["structure_key"].astype(str), valid["signed_dv01"].astype(float)))
+
+
+def _format_patterns_section(
+    hits: list[PatternHit],
+    *,
+    heading: str,
+    net_mode: bool,
+    window_label: Optional[str] = None,
+    max_per_pattern: int = 10,
+) -> list[str]:
+    lines = ["", heading]
+    if not hits:
+        lines.append("_No West Coast repeat-coupon or Pod Shop forward-space patterns flagged._")
+        return lines
+
+    titles = {
+        "west_coast": "West Coast (Repeat-Coupon Clips)",
+        "pod_shop": "Pod Shop (Forward-Space Structures)",
+    }
+    for key in ("west_coast", "pod_shop"):
+        all_group = [h for h in hits if h.pattern == key]
+        if not all_group:
+            continue
+        group = all_group[:max_per_pattern]
+        lines.append(f"- **{titles[key]}**")
+        for h in group:
+            cap_mark = "+" if h.capped else ""
+            dv_str = _fmt_dv01_k(h.dv01) + cap_mark
+            span = h.first_ts if h.first_ts == h.last_ts else f"{h.first_ts}-{h.last_ts}"
+            extras = [f"{span} ET", h.detail]
+            if window_label is not None and h.recent_clips > 0:
+                extras.append(f"{h.recent_clips} in last {window_label}: {_fmt_dv01_k(h.recent_dv01)}")
+            if net_mode and h.net_dv01 is not None:
+                bias = f" {h.bias}" if h.bias else ""
+                extras.append(f"net {_fmt_dv01_k(h.net_dv01, signed=True)}{bias}")
+            if h.multi_day_dv01 is not None and h.multi_day_days > 1:
+                extras.append(f"cum {_fmt_dv01_m(h.multi_day_dv01)}/{h.multi_day_days}d")
+            clip_word = "clip" if h.clips == 1 else "clips"
+            lines.append(f"  - `{h.label}` — {h.clips} {clip_word}, **{dv_str}/bp** ({'; '.join(extras)})")
+        if len(all_group) > max_per_pattern:
+            lines.append(f"  - _(+{len(all_group) - max_per_pattern} more in manifest)_")
+    return lines
 
 
 def _theme_rows(structs: pd.DataFrame, *, top_n: int, net_mode: bool) -> list[dict]:
@@ -457,7 +510,7 @@ def build_daily_brief(
     net_mode = sides is not None and not sides.empty
     prep = _prepare_day(legs_raw, structs_raw, sides)
     sec = _sector_stats(prep.legs)
-    avg_sec, avg_tot_clean, _ = _history_sector_averages(store_root, day, history_days)
+    avg_sec, avg_tot_clean, _, prior_days = _history_sector_averages(store_root, day, history_days)
 
     tot_clean = sum(sec[s]["clean"] for s in SECTORS)
     tot_gross = sum(sec[s]["gross"] for s in SECTORS)
@@ -543,8 +596,17 @@ def build_daily_brief(
                 f"| `{t['theme']}` | {t['prints']} | {_fmt_dv01_k(t['dv01'])} | {t['lvl_range']} | {t['largest']} |"
             )
 
-    # 3. Session profile
-    lines.extend(["", "### 3. Session Profile (NY Time)"])
+    # 3. Client flow patterns
+    pattern_hits = detect_patterns(
+        legs_raw,
+        structs_raw,
+        signed_by_sk=_signed_map(prep.structures) if net_mode else None,
+        prior_days=prior_days,
+    )
+    lines.extend(_format_patterns_section(pattern_hits, heading="### 3. Client Flow Patterns", net_mode=net_mode))
+
+    # 4. Session profile
+    lines.extend(["", "### 4. Session Profile (NY Time)"])
     if net_mode:
         lines.append("| Session (ET) | Clean DV01 | Net DV01 | Front | Belly | 10y | Long/Ultra |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|")
@@ -570,8 +632,8 @@ def build_daily_brief(
                 + " |"
             )
 
-    # 4. Top meaningful prints
-    lines.extend(["", f"### 4. Top Meaningful Prints (>= ${cutoff:,.0f}/bp, ex-Rolls/Switches)"])
+    # 5. Top meaningful prints
+    lines.extend(["", f"### 5. Top Meaningful Prints (>= ${cutoff:,.0f}/bp, ex-Rolls/Switches)"])
     meaningful = (
         prep.structures[prep.structures["is_clean"] & (prep.structures["dv01"] >= cutoff)]
         .sort_values(["dv01", "structure_key"], ascending=[False, True])
@@ -602,7 +664,7 @@ def build_daily_brief(
             else:
                 lines.append(f"| {t_str} | {stype} | `{r['label']}` | {_fmt_dv01_k(float(r['dv01']))} | {flags} |")
 
-    # 5. Non-directional & reference footer
+    # 6. Non-directional & reference footer
     active_sk = set(prep.structures["structure_key"]) if not prep.structures.empty else set()
     ss_all = prep.structures[prep.structures["swap_spread"]] if not prep.structures.empty else prep.structures
     ss_out = int((ss_all["structure_type"] == "outright").sum()) if not ss_all.empty else 0
@@ -613,7 +675,7 @@ def build_daily_brief(
     lines.extend(
         [
             "",
-            "### 5. Non-Directional & Reference Activity",
+            "### 6. Non-Directional & Reference Activity",
             f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures ({ss_out} outrights, {ss_box} curve boxes)",
             f"- **Rolls (`<0.6y`):** {_fmt_dv01_m(tot_roll)}/bp across {roll_cnt} spreads | **Switches:** {switch_pairs} pairs",
             f"- **Excluded:** {prep.compression_legs:,} compression/consolidation legs, {prep.cancelled_legs:,} cancelled | **Capped prints:** {capped_cnt}",
@@ -665,7 +727,9 @@ def build_intraday_brief(
 
     sess_sec = _sector_stats(sess_legs)
     win_sec = _sector_stats(win_legs)
-    _, avg_pace_clean, avg_full_day = _history_sector_averages(store_root, day, history_days, as_of_hour=as_of_hour)
+    _, avg_pace_clean, avg_full_day, prior_days = _history_sector_averages(
+        store_root, day, history_days, as_of_hour=as_of_hour
+    )
 
     sess_clean = sum(sess_sec[s]["clean"] for s in SECTORS)
     win_clean = sum(win_sec[s]["clean"] for s in SECTORS)
@@ -725,6 +789,24 @@ def build_intraday_brief(
                 net_part = ""
             lvl_part = f" @ {t['lvl_range']}" if t["lvl_range"] != "—" else ""
             lines.append(f"- **`{t['theme']}`**: {t['prints']} prints, **{_fmt_dv01_k(t['dv01'])}/bp**{net_part}{lvl_part}")
+
+    # Client flow patterns (cumulative session up to as_of, with recent-window callout)
+    pattern_hits = detect_patterns(
+        legs_raw,
+        structs_raw,
+        as_of_hour=as_of_hour,
+        window_start_hour=win_start_hour,
+        signed_by_sk=_signed_map(prep.structures) if net_mode else None,
+        prior_days=prior_days,
+    )
+    lines.extend(
+        _format_patterns_section(
+            pattern_hits,
+            heading=f"### Client Flow Patterns (Session to {as_of_str} ET)",
+            net_mode=net_mode,
+            window_label=win_label,
+        )
+    )
 
     # Notable prints in window
     lines.extend(["", f"### Notable Prints in Last {win_label} (>= ${cutoff:,.0f}/bp, ex-Rolls/Switches)"])
