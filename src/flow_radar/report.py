@@ -11,7 +11,7 @@ from flow_radar.level import package_candidate_bp
 from flow_radar.lifecycle import LifecycleResult
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 
-_TYPE_ORDER = ("fly", "spread", "outright")
+_TYPE_ORDER = ("fly", "curve", "outright")
 _SOURCE_ORDER = (
     "package_price",
     "package_spread",

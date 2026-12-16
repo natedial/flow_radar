@@ -67,7 +67,7 @@ def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
     return f"{base} {format_rate(level)}"
 
 
-def spread_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
+def curve_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
     short, long = legs
     if _has_mixed_starts(legs):
         tenors = f"{_leg_point(short)}/{_leg_point(long)}"

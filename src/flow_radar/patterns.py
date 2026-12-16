@@ -106,7 +106,7 @@ def _bias_for(structure_type: str, net_dv01: float, tagged_gross: float) -> Opti
         return None
     if abs(net_dv01) < _BALANCED_NET_SHARE * tagged_gross:
         return "Balanced"
-    if structure_type == "spread":
+    if structure_type == "curve":
         return "Steepener" if net_dv01 > 0 else "Flattener"
     if structure_type == "fly":
         return "Paid belly" if net_dv01 > 0 else "Rec belly"
@@ -169,7 +169,7 @@ def _extract_pod_history(
         rk, swk = roll_keys(al), switch_keys(al)
         st = s_raw[
             (s_raw["status"] == "active")
-            & s_raw["structure_type"].isin(["spread", "fly"])
+            & s_raw["structure_type"].isin(["curve", "fly"])
             & (~s_raw["structure_key"].isin(rk | swk))
         ]
         if st.empty:
@@ -307,7 +307,7 @@ def detect_pod_shop(
     signed_by_sk: Optional[dict[str, float]] = None,
     prior_days: Optional[list[tuple[pd.DataFrame, pd.DataFrame]]] = None,
 ) -> list[PatternHit]:
-    """Detect staggered forward-vs-forward curve spreads & flies (e.g. 3y2y/5y5y, 10y10y/20y20y)."""
+    """Detect staggered forward-vs-forward curves & flies (e.g. 3y2y/5y5y, 10y10y/20y20y)."""
     if legs_raw.empty or structures_raw.empty:
         return []
     al = _counted_legs(legs_raw)
@@ -316,7 +316,7 @@ def detect_pod_shop(
     rk, swk = roll_keys(al), switch_keys(al)
     st = structures_raw[
         (structures_raw["status"] == "active")
-        & structures_raw["structure_type"].isin(["spread", "fly"])
+        & structures_raw["structure_type"].isin(["curve", "fly"])
         & (~structures_raw["structure_key"].isin(rk | swk))
     ].copy()
     if st.empty:

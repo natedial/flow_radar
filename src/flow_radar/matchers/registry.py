@@ -8,12 +8,12 @@ from flow_radar.dv01.base import Dv01Provider
 from flow_radar.matchers.build import build_hit, leg_order_key
 from flow_radar.matchers.fly import try_match_fly
 from flow_radar.matchers.outright import match_outrights
-from flow_radar.matchers.spread import match_spread_pair, try_match_spread
+from flow_radar.matchers.curve import match_curve_pair, try_match_curve
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 from flow_radar.normalize import is_benchmark_tenor
 
-# Above this leg count, general combinatorial fly/spread matching invents false
-# packages (e.g. cross-IMM flies out of roll bundles or arbitrary spreads out of
+# Above this leg count, general combinatorial fly/curve matching invents false
+# packages (e.g. cross-IMM flies out of roll bundles or arbitrary curves out of
 # maturity ladders); structured 5-20 leg packages (allocated blocks and IMM roll
 # bundles) are handled deterministically without combinatorial search.
 MAX_PACKAGE_MATCH_LEGS = 4
@@ -46,14 +46,14 @@ def _partition_by_package(legs: list[SwapLeg]) -> list[tuple[bool, list[SwapLeg]
     return result
 
 
-def _try_match_two_spreads(legs: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
-    """Partition a 4-leg linked package into two valid spreads if possible (0 orphans)."""
+def _try_match_two_curves(legs: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
+    """Partition a 4-leg linked package into two valid curves if possible (0 orphans)."""
     best: tuple[int, float, tuple, tuple] | None = None
     for (i, j), (k, l) in _FOUR_LEG_PAIRINGS:
-        m1 = match_spread_pair((legs[i], legs[j]), dv01, same_start=False, allow_capped=True)
+        m1 = match_curve_pair((legs[i], legs[j]), dv01, same_start=False, allow_capped=True)
         if m1 is None:
             continue
-        m2 = match_spread_pair((legs[k], legs[l]), dv01, same_start=False, allow_capped=True)
+        m2 = match_curve_pair((legs[k], legs[l]), dv01, same_start=False, allow_capped=True)
         if m2 is None:
             continue
         score = (int(m1[1]) + int(m2[1]), m1[0] + m2[0])
@@ -63,13 +63,13 @@ def _try_match_two_spreads(legs: list[SwapLeg], dv01: Dv01Provider) -> list[Stru
         return None
     _, _, m1, m2 = best
     return [
-        build_hit(StructureType.SPREAD, m1[2], dv01, ratio_error=m1[0], cap_confidence=m1[1]),
-        build_hit(StructureType.SPREAD, m2[2], dv01, ratio_error=m2[0], cap_confidence=m2[1]),
+        build_hit(StructureType.CURVE, m1[2], dv01, ratio_error=m1[0], cap_confidence=m1[1]),
+        build_hit(StructureType.CURVE, m2[2], dv01, ratio_error=m2[0], cap_confidence=m2[1]),
     ]
 
 
 def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[StructureHit] | None:
-    """Match an allocated block spread/fly: 2 or 3 exact maturities each repeated k times."""
+    """Match an allocated block curve/fly: 2 or 3 exact maturities each repeated k times."""
     by_mat: dict[tuple, list[SwapLeg]] = defaultdict(list)
     for leg in group:
         by_mat[(leg.effective_date, leg.expiration_date)].append(leg)
@@ -95,7 +95,7 @@ def _match_allocated_block(group: list[SwapLeg], dv01: Dv01Provider) -> list[Str
                 slice_legs, dv01, same_start=False, allow_capped=True, allow_all_capped=False, allow_weighted=True
             )
         else:
-            hit = try_match_spread(
+            hit = try_match_curve(
                 slice_legs, dv01, same_start=False, allow_capped=True, allow_all_capped=True
             )
         if hit is not None:
@@ -135,7 +135,7 @@ def _match_roll_bundle(group: list[SwapLeg], dv01: Dv01Provider) -> list[Structu
                     continue
                 if abs(pair[0].tenor_years - pair[1].tenor_years) >= _ROLL_MAX_GAP_YEARS:
                     continue
-                res = match_spread_pair(
+                res = match_curve_pair(
                     pair, dv01, same_start=False, allow_capped=True, allow_all_capped=True
                 )
                 if res is None:
@@ -147,7 +147,7 @@ def _match_roll_bundle(group: list[SwapLeg], dv01: Dv01Provider) -> list[Structu
                 break
             used_cap, err, ordered = best
             roll_hits.append(
-                build_hit(StructureType.SPREAD, ordered, dv01, ratio_error=err, cap_confidence=used_cap)
+                build_hit(StructureType.CURVE, ordered, dv01, ratio_error=err, cap_confidence=used_cap)
             )
             used = {id(leg) for leg in ordered}
             remaining = [leg for leg in remaining if id(leg) not in used]
@@ -190,9 +190,9 @@ def _match_small_cluster(
         return match_outrights(remaining, dv01, force_swap_spread=True)
 
     if linked and len(remaining) == 4:
-        two_spreads = _try_match_two_spreads(remaining, dv01)
-        if two_spreads is not None:
-            return two_spreads
+        two_curves = _try_match_two_curves(remaining, dv01)
+        if two_curves is not None:
+            return two_curves
 
     hits: list[StructureHit] = []
     while True:
@@ -203,7 +203,7 @@ def _match_small_cluster(
             allow_capped=linked,
             allow_all_capped=False,
             allow_weighted=linked and len(remaining) == 3,
-        ) or try_match_spread(
+        ) or try_match_curve(
             remaining,
             dv01,
             same_start=same_start,

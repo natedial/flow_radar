@@ -7,7 +7,7 @@ is provided.
 
 Sign convention (when side is attached):
 - Outright: `+` = paid fixed, `-` = received fixed.
-- Spread (`short/long`, `long - short`): `+` = steepener (rec short, pay long),
+- Curve (`short/long`, `long - short`): `+` = steepener (rec short, pay long),
   `-` = flattener (pay short, rec long).
 - Fly (`w1/belly/w3`, `2*belly - wings`): `+` = paid belly (rec wings, pay belly),
   `-` = received belly (pay wings, rec belly).
@@ -167,7 +167,7 @@ def _fmt_window_label(window_minutes: int) -> str:
 
 def _theme_name(structure_type: str, tenors: str, is_fwd: bool) -> str:
     parts = tenors.split("|")
-    if structure_type == "spread" and len(parts) == 2:
+    if structure_type == "curve" and len(parts) == 2:
         if all(p.endswith("y") for p in parts):
             base = f"{parts[0][:-1]}s{parts[1][:-1]}s"
         else:
@@ -184,7 +184,7 @@ def _bias_label(structure_type: str, net_dv01: float, tagged_gross: float) -> st
         return "—"
     if abs(net_dv01) < _BALANCED_NET_SHARE * tagged_gross:
         return "Balanced"
-    if structure_type == "spread":
+    if structure_type == "curve":
         return "Steepener" if net_dv01 > 0 else "Flattener"
     if structure_type == "fly":
         return "Paid belly" if net_dv01 > 0 else "Rec belly"
@@ -193,13 +193,13 @@ def _bias_label(structure_type: str, net_dv01: float, tagged_gross: float) -> st
 
 def _side_display(structure_type: str, side: str) -> str:
     if side == "pay":
-        if structure_type == "spread":
+        if structure_type == "curve":
             return "Steep"
         if structure_type == "fly":
             return "Pay belly"
         return "Paid"
     if side == "rec":
-        if structure_type == "spread":
+        if structure_type == "curve":
             return "Flat"
         if structure_type == "fly":
             return "Rec belly"
@@ -305,7 +305,7 @@ def _prepare_day(
             parts = lkeys.split("|")
             if stype == "outright" and len(parts) == 1:
                 leg_sign[parts[0]] = d
-            elif stype == "spread" and len(parts) == 2:
+            elif stype == "curve" and len(parts) == 2:
                 leg_sign[parts[0]] = -d
                 leg_sign[parts[1]] = d
             elif stype == "fly" and len(parts) == 3:
@@ -359,8 +359,8 @@ def _history_sector_averages(
     history_days: int,
     *,
     as_of_hour: Optional[float] = None,
-) -> tuple[dict[str, float], float, float]:
-    """Return (avg_clean_by_sector, avg_total_clean, avg_full_day_total_clean) over available history.
+) -> tuple[dict[str, float], float, float, list[tuple[pd.DataFrame, pd.DataFrame]]]:
+    """Return (avg_clean_by_sector, avg_total_clean, avg_full_day_total_clean, prior_days) over available history.
 
     History is the `history_days` business days before `day`; `day` itself is
     never included, so the brief does not compare a day against itself.
@@ -442,7 +442,7 @@ def _format_patterns_section(
 def _theme_rows(structs: pd.DataFrame, *, top_n: int, net_mode: bool) -> list[dict]:
     if structs.empty:
         return []
-    sub = structs[structs["is_clean"] & structs["structure_type"].isin(["spread", "fly"])]
+    sub = structs[structs["is_clean"] & structs["structure_type"].isin(["curve", "fly"])]
     if sub.empty:
         return []
     rows = []
@@ -578,7 +578,7 @@ def build_daily_brief(
     themes = _theme_rows(prep.structures, top_n=top_themes, net_mode=net_mode)
     lines.extend(["", "### 2. Key Curve & Fly Themes"])
     if not themes:
-        lines.append("_No active curve spreads or flies recorded._")
+        lines.append("_No active curves or flies recorded._")
     elif net_mode:
         lines.append("| Structure | Prints | Clean DV01 | Net DV01 | Bias | Level Range (bp) | Largest |")
         lines.append("|---|---:|---:|---:|---|---|---:|")
@@ -677,7 +677,7 @@ def build_daily_brief(
             "",
             "### 6. Non-Directional & Reference Activity",
             f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures ({ss_out} outrights, {ss_box} curve boxes)",
-            f"- **Rolls (`<0.6y`):** {_fmt_dv01_m(tot_roll)}/bp across {roll_cnt} spreads | **Switches:** {switch_pairs} pairs",
+            f"- **Rolls (`<0.6y`):** {_fmt_dv01_m(tot_roll)}/bp across {roll_cnt} curves | **Switches:** {switch_pairs} pairs",
             f"- **Excluded:** {prep.compression_legs:,} compression/consolidation legs, {prep.cancelled_legs:,} cancelled | **Capped prints:** {capped_cnt}",
         ]
     )
@@ -780,7 +780,7 @@ def build_intraday_brief(
     themes = _theme_rows(win_structs, top_n=top_themes, net_mode=net_mode)
     lines.extend(["", f"### Active Curve & Fly Themes (Last {win_label}: {win_range_str} ET)"])
     if not themes:
-        lines.append(f"_No curve spreads or flies in the last {win_label}._")
+        lines.append(f"_No curves or flies in the last {win_label}._")
     else:
         for t in themes:
             if net_mode and t["tagged"] > 0:

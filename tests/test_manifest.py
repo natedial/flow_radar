@@ -143,9 +143,9 @@ def _store_with_spreads(tmp_path: Path) -> Path:
         return make_leg(leg_key=key, tenor_years=years, tenor_label=label, notional_mm=250,
                         dv01=dv01.leg_dv01(250_000_000, years))
 
-    roll = build_hit(StructureType.SPREAD, [leg("R1", 29.8, "29.8y"), leg("R2", 30.0, "30y")], dv01)
-    short_curve = build_hit(StructureType.SPREAD, [leg("S1", 2.0, "2y"), leg("S2", 3.0, "3y")], dv01)
-    curve = build_hit(StructureType.SPREAD, [leg("C1", 2.0, "2y"), leg("C2", 10.0, "10y")], dv01)
+    roll = build_hit(StructureType.CURVE, [leg("R1", 29.8, "29.8y"), leg("R2", 30.0, "30y")], dv01)
+    short_curve = build_hit(StructureType.CURVE, [leg("S1", 2.0, "2y"), leg("S2", 3.0, "3y")], dv01)
+    curve = build_hit(StructureType.CURVE, [leg("C1", 2.0, "2y"), leg("C2", 10.0, "10y")], dv01)
     hits = [roll, short_curve, curve]
     legs = [l for h in hits for l in h.legs]
     store = tmp_path / "data"
@@ -283,7 +283,7 @@ def test_semiannual_imm_roll_tagged_in_manifest(tmp_path: Path) -> None:
     jun = make_leg(leg_key="J10", tenor_years=10.0, tenor_label="10y", forward_start_years=0.55,
                    effective_date=date(2027, 6, 16), expiration_date=date(2037, 6, 16),
                    notional_mm=470, dv01=395_000.0)
-    hit = build_hit(StructureType.SPREAD, [dec, jun], dv01)
+    hit = build_hit(StructureType.CURVE, [dec, jun], dv01)
     store = tmp_path / "data"
     lf = legs_frame([dec, jun], {dec.leg_key: hit.structure_key, jun.leg_key: hit.structure_key})
     write_partitions(store, "legs", lf, [D21], lf["execution_ts"].map(partition_date))
