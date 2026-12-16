@@ -7,7 +7,7 @@ from flow_radar.matchers.build import build_hit, evaluate_ratios, leg_order_key,
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 
 
-def match_spread_pair(
+def match_curve_pair(
     pair: tuple[SwapLeg, SwapLeg],
     dv01: Dv01Provider,
     *,
@@ -15,7 +15,7 @@ def match_spread_pair(
     allow_capped: bool = False,
     allow_all_capped: bool = False,
 ) -> tuple[float, bool, tuple[SwapLeg, SwapLeg]] | None:
-    """Return `(error, used_cap_floor, ordered_pair)` if the two legs form a valid spread."""
+    """Return `(error, used_cap_floor, ordered_pair)` if the two legs form a valid curve."""
     ordered = tuple(sorted(pair, key=leg_order_key))
     if not legs_distinct(ordered, same_start=same_start):
         return None
@@ -33,7 +33,7 @@ def match_spread_pair(
     return err, used_cap, ordered  # type: ignore[return-value]
 
 
-def try_match_spread(
+def try_match_curve(
     legs: list[SwapLeg],
     dv01: Dv01Provider,
     *,
@@ -44,7 +44,7 @@ def try_match_spread(
     """Best DV01-neutral pair of distinct maturities (1 : 1 within tolerance)."""
     best: tuple[bool, float, tuple[SwapLeg, SwapLeg]] | None = None
     for pair in combinations(legs, 2):
-        res = match_spread_pair(
+        res = match_curve_pair(
             pair,
             dv01,
             same_start=same_start,
@@ -60,4 +60,4 @@ def try_match_spread(
     if best is None:
         return None
     used_cap, err, ordered = best
-    return build_hit(StructureType.SPREAD, ordered, dv01, ratio_error=err, cap_confidence=used_cap)
+    return build_hit(StructureType.CURVE, ordered, dv01, ratio_error=err, cap_confidence=used_cap)

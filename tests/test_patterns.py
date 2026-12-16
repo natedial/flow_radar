@@ -271,7 +271,7 @@ def test_pod_shop_detects_staggered_forward_structures_and_excludes_same_start()
             package_legs=2,
             platform="BILT",
         )
-        pod_3y2y_hits.append(build_hit(StructureType.SPREAD, [l1, l2], dv01))
+        pod_3y2y_hits.append(build_hit(StructureType.CURVE, [l1, l2], dv01))
 
     # 2. 10y10y/20y20y spread (1 print, $90k) -> SHOULD FIRE
     l_10y10y = make_leg(
@@ -308,7 +308,7 @@ def test_pod_shop_detects_staggered_forward_structures_and_excludes_same_start()
         package_legs=2,
         platform="TWSF",
     )
-    pod_long_hit = build_hit(StructureType.SPREAD, [l_10y10y, l_20y20y], dv01)
+    pod_long_hit = build_hit(StructureType.CURVE, [l_10y10y, l_20y20y], dv01)
 
     # 3. 6y2y/8y2y/10y2y Fly ($100k belly) -> SHOULD FIRE
     fly_legs = [
@@ -365,7 +365,7 @@ def test_pod_shop_detects_staggered_forward_structures_and_excludes_same_start()
 
     # 4. Same-start forward curve spread (2y fwd 2s10s, fmin=2.0, fmax=2.0) -> must be EXCLUDED
     same_start_hit = build_hit(
-        StructureType.SPREAD,
+        StructureType.CURVE,
         [
             make_leg(
                 leg_key="SS_A",
@@ -470,7 +470,7 @@ def test_patterns_surfaced_in_daily_intraday_brief_and_manifest(tmp_path: Path) 
         for i, (hr, mn) in enumerate([(8, 30), (10, 15), (11, 30)], start=1)
     ]
     pod_hit = build_hit(
-        StructureType.SPREAD,
+        StructureType.CURVE,
         [
             make_leg(
                 leg_key="POD_A",

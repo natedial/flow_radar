@@ -69,7 +69,7 @@ def test_roundtrip_and_ids_stay_strings(tmp_path: Path) -> None:
     assert back["leg_key"].iloc[0] == "4344048546000000701"
     assert back["structure_key"].iloc[0] == hits[0].structure_key
     s = read_partition(tmp_path, "structures", DAY)
-    assert s["level_convention"].iloc[0] == "spread=long-short; fly=2*belly-wings; bp"
+    assert s["level_convention"].iloc[0] == "curve=long-short; fly=2*belly-wings; bp"
     assert s["level_source"].iloc[0] == "fixed_rate"
     assert s["leg_keys"].iloc[0] == "4344048546000000701"
     assert s["n_legs"].iloc[0] == 1

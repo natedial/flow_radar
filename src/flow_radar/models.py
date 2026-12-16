@@ -8,7 +8,7 @@ from typing import Optional
 
 class StructureType(str, Enum):
     OUTRIGHT = "outright"
-    SPREAD = "spread"
+    CURVE = "curve"
     FLY = "fly"
     UNMATCHED = "unmatched"
 

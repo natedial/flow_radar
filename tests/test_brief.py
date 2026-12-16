@@ -57,7 +57,7 @@ def _sample_store(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         tenor_years=10.0, tenor_label="10y", notional_mm=294.0, rate=4.50, dv01=250_000.0,
         package_indicator=True, package_id="pkg-s", package_legs=2,
     )
-    hit_spr = build_hit(StructureType.SPREAD, [s2, s10], dv01)
+    hit_spr = build_hit(StructureType.CURVE, [s2, s10], dv01)
 
     # 11:15 ET: 5y10y30y fly ($100k wings, $200k belly)
     f5 = make_leg(
@@ -92,7 +92,7 @@ def _sample_store(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         notional_mm=200.0, rate=4.66, dv01=340_000.0,
         package_indicator=True, package_id="pkg-r", package_legs=2,
     )
-    hit_roll = build_hit(StructureType.SPREAD, [r1, r2], dv01)
+    hit_roll = build_hit(StructureType.CURVE, [r1, r2], dv01)
 
     # Compression leg (excluded from structures & clean risk)
     comp = make_leg(
@@ -112,7 +112,7 @@ def _sample_store(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     write_partitions(store, "structures", sf, [D21], sf["execution_ts"].map(partition_date))
     return store, {
         "outright": hit_out.structure_key,
-        "spread": hit_spr.structure_key,
+        "curve": hit_spr.structure_key,
         "fly": hit_fly.structure_key,
         "roll": hit_roll.structure_key,
     }
@@ -148,21 +148,21 @@ def test_daily_brief_gross_mode(tmp_path: Path) -> None:
     assert "`2s10s`" in md
     assert "`5y10y30y Fly`" in md
     # Roll is excluded from Top Meaningful Prints but listed in footer
-    assert "Rolls (`<0.6y`):** $0.7M/bp across 1 spreads" in md
+    assert "Rolls (`<0.6y`):** $0.7M/bp across 1 curves" in md
     assert "1 compression/consolidation legs" in md
 
 
 def test_daily_brief_net_mode_decomposes_structures_into_sectors(tmp_path: Path) -> None:
     store, keys = _sample_store(tmp_path)
     # Outright 10y: rec (-300k to 10y)
-    # 2s10s spread: pay/steepener (-250k to Front, +250k to 10y)
+    # 2s10s curve: pay/steepener (-250k to Front, +250k to 10y)
     # 5y10y30y fly: pay belly (-100k to Belly, +200k to 10y, -100k to Long/Ultra)
     # Net by sector: Front=-250k (-$0.2M/-$0.3M), Belly=-100k (-$0.1M), 10y=-300+250+200=+150k (+$0.2M), Long=-100k (-$0.1M)
-    # Total net = -300k (-$0.3M) -> exact conservation of duration! (spread & fly are duration-neutral)
+    # Total net = -300k (-$0.3M) -> exact conservation of duration! (curve & fly are duration-neutral)
     sides = pd.DataFrame(
         [
             {"structure_key": keys["outright"], "side": "rec", "edge_bp": -0.25},
-            {"structure_key": keys["spread"], "side": "pay", "edge_bp": 0.15},
+            {"structure_key": keys["curve"], "side": "pay", "edge_bp": 0.15},
             {"structure_key": keys["fly"], "side": "pay", "edge_bp": 0.10},
         ]
     )
@@ -171,7 +171,7 @@ def test_daily_brief_net_mode_decomposes_structures_into_sectors(tmp_path: Path)
     assert "Net Duration:** -$0.3M/bp (Net Received" in md
     assert "Steepener" in md
     assert "Paid belly" in md
-    assert "| 10:30 | Spread | `2s10s" in md
+    assert "| 10:30 | Curve | `2s10s" in md
     assert "Steep | +0.15bp" in md
 
 
@@ -181,7 +181,7 @@ def test_intraday_brief_windowing_and_cli(tmp_path: Path) -> None:
     sides_path.write_text(
         json.dumps(
             [
-                {"structure_key": keys["spread"], "side": "rec", "edge_bp": -0.10},
+                {"structure_key": keys["curve"], "side": "rec", "edge_bp": -0.10},
                 {"structure_key": keys["fly"], "side": "pay", "edge_bp": 0.05},
             ]
         )
@@ -221,9 +221,10 @@ def test_history_average_excludes_the_briefed_day(tmp_path: Path) -> None:
 
     store, _ = _sample_store(tmp_path)
     # Only D21 is in the store, so there is no history before it.
-    avg_sec, avg_total, avg_full_day = _history_sector_averages(store, D21, 5)
+    avg_sec, avg_total, avg_full_day, prior_days = _history_sector_averages(store, D21, 5)
     assert avg_total == 0.0
     assert avg_full_day == 0.0
+    assert prior_days == []
     assert all(v == 0.0 for v in avg_sec.values())
 
 
@@ -236,9 +237,11 @@ def test_history_average_uses_prior_business_days(tmp_path: Path) -> None:
     prior = date(2026, 7, 20)  # the Monday before D21
     for table in ("legs", "structures"):
         shutil.copytree(store / table / f"date={D21.isoformat()}", store / table / f"date={prior.isoformat()}")
-    _, avg_d21, _ = _history_sector_averages(store, D21, 5)
-    _, avg_d22, _ = _history_sector_averages(store, date(2026, 7, 22), 5)
+    _, avg_d21, _, prior_d21 = _history_sector_averages(store, D21, 5)
+    _, avg_d22, _, prior_d22 = _history_sector_averages(store, date(2026, 7, 22), 5)
     # From D22 both days are history and identical, so the average equals one day's clean risk;
     # from D21 only the Monday counts, so the averages match.
     assert avg_d21 > 0
     assert avg_d22 == pytest.approx(avg_d21)
+    assert len(prior_d21) == 1
+    assert len(prior_d22) == 2

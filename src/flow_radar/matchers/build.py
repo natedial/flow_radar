@@ -7,7 +7,7 @@ from itertools import combinations
 from typing import Optional, Sequence
 
 from flow_radar.dv01.base import Dv01Provider
-from flow_radar.labels import fly_label, outright_label, spread_label
+from flow_radar.labels import curve_label, fly_label, outright_label
 from flow_radar.level import NOTATION_BP, NOTATION_DECIMAL, LevelResult, source_level
 from flow_radar.models import Confidence, LevelSource, StructureHit, StructureType, SwapLeg
 
@@ -42,7 +42,7 @@ def legs_distinct(legs: Sequence[SwapLeg], *, same_start: bool) -> bool:
 
     In the unlinked pool (`same_start=True`), require distinct `tenor_label`.
     Inside a linked SDR package (`same_start=False`), same-tenor legs with
-    distinct dates (e.g. IMM rolls `10y` vs `3m10y`, forward spreads `5y` vs
+    distinct dates (e.g. IMM rolls `10y` vs `3m10y`, forward curves `5y` vs
     `5y5y`, or forward flies `3y1y/4y1y/5y1y`) are distinct points, while
     same-date pairs (coupon/CCP switches) are not.
     """
@@ -120,7 +120,7 @@ def _structure_dv01(structure_type: StructureType, ordered: Sequence[SwapLeg]) -
     sizing = ordered[0]
     if not sizing.notional_capped:
         return sizing.dv01
-    if structure_type is StructureType.SPREAD and not ordered[1].notional_capped:
+    if structure_type is StructureType.CURVE and not ordered[1].notional_capped:
         return ordered[1].dv01
     if structure_type is StructureType.FLY:
         if not ordered[2].notional_capped:
@@ -158,7 +158,7 @@ def build_hit(
     force_swap_spread: bool = False,
 ) -> StructureHit:
     ordered = tuple(sorted(legs, key=leg_order_key))
-    sizing = ordered[0]  # outright leg, short leg of a spread, shorter wing of a fly
+    sizing = ordered[0]  # outright leg, short leg of a curve, shorter wing of a fly
     level = source_level(structure_type, ordered)
     struct_dv01 = _structure_dv01(structure_type, ordered)
 
@@ -172,8 +172,8 @@ def build_hit(
     tenors = tuple(leg.tenor_label for leg in ordered)
     if structure_type is StructureType.OUTRIGHT:
         label = outright_label(sizing, level.level)
-    elif structure_type is StructureType.SPREAD:
-        label = spread_label(ordered, level.level)
+    elif structure_type is StructureType.CURVE:
+        label = curve_label(ordered, level.level)
     else:
         label = fly_label(ordered, level.level)
 

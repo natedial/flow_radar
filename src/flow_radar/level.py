@@ -32,7 +32,7 @@ from typing import Optional, Sequence
 
 from flow_radar.models import LevelSource, StructureType, SwapLeg
 
-LEVEL_CONVENTION = "spread=long-short; fly=2*belly-wings; bp"
+LEVEL_CONVENTION = "curve=long-short; fly=2*belly-wings; bp"
 PACKAGE_BAND_BP = 300.0
 AGREEMENT_BAND_BP = 0.5
 # a percent reading must also be this close in relative terms, so tiny values
@@ -101,7 +101,7 @@ def _agrees(candidate: Optional[float], leg_level: float) -> bool:
 
 
 def _leg_level_bp(structure_type: StructureType, rates: Sequence[float]) -> float:
-    if structure_type is StructureType.SPREAD:
+    if structure_type is StructureType.CURVE:
         short, long = rates
         return (long - short) * 100
     w1, belly, w3 = rates

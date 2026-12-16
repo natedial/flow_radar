@@ -67,7 +67,7 @@ def test_spread_2s10s(dv01: StaticTenorDv01) -> None:
         dv01,
     )
     assert len(hits) == 1
-    assert hits[0].structure_type == StructureType.SPREAD
+    assert hits[0].structure_type == StructureType.CURVE
     assert hits[0].label.startswith("2s10s")
     assert hits[0].size_mm == pytest.approx(250)
     assert "250mm" in hits[0].label
@@ -187,7 +187,7 @@ def test_fixture_decimal_fly(fixture_hits) -> None:
 
 def test_fixture_upfront_spread_has_no_level_and_forward_label(fixture_hits) -> None:
     hit = one_hit(fixture_hits, "4344105605000000301")
-    assert hit.structure_type is StructureType.SPREAD
+    assert hit.structure_type is StructureType.CURVE
     assert hit.level is None
     assert hit.level_source is LevelSource.UNRECOVERED_UPFRONT
     assert hit.label == "3s5s fwd 2m 50mm"
@@ -212,7 +212,7 @@ def _pair(package_key, eff2=date(2026, 7, 23)):
 
 def test_odd_tenor_matches_inside_linked_package_only(config_dv01) -> None:
     linked = match_cluster(_pair("pkg:x"), config_dv01)
-    assert [h.structure_type for h in linked] == [StructureType.SPREAD]
+    assert [h.structure_type for h in linked] == [StructureType.CURVE]
     assert linked[0].label == "6s10s 100mm 10"
     unlinked = match_cluster(_pair(None), config_dv01)
     assert all(h.structure_type is StructureType.OUTRIGHT for h in unlinked)
@@ -227,7 +227,7 @@ def test_unlinked_pool_requires_equal_effective_date(config_dv01) -> None:
             make_leg(leg_key="b", tenor_label="10y", tenor_years=10.0, notional_mm=n10, rate=4.0, dv01=n10 * 850,
                      effective_date=eff10),
         ]
-    assert [h.structure_type for h in match_cluster(legs(date(2026, 7, 23)), config_dv01)] == [StructureType.SPREAD]
+    assert [h.structure_type for h in match_cluster(legs(date(2026, 7, 23)), config_dv01)] == [StructureType.CURVE]
     assert all(h.structure_type is StructureType.OUTRIGHT for h in match_cluster(legs(date(2026, 9, 16)), config_dv01))
 
 
@@ -274,7 +274,7 @@ def test_capped_notional_spread_and_fly_in_linked_package(config_dv01) -> None:
     ]
     hits = match_cluster(spread_legs, config_dv01)
     assert len(hits) == 1
-    assert hits[0].structure_type is StructureType.SPREAD
+    assert hits[0].structure_type is StructureType.CURVE
     assert hits[0].dv01 == pytest.approx(292_500.0)
     assert hits[0].meaningful is True
     assert hits[0].confidence is Confidence.MEDIUM
@@ -310,7 +310,7 @@ def test_same_tenor_imm_roll_and_forward_spread_match_in_package(config_dv01) ->
     ]
     hits = match_cluster(roll_legs, config_dv01)
     assert len(hits) == 1
-    assert hits[0].structure_type is StructureType.SPREAD
+    assert hits[0].structure_type is StructureType.CURVE
     assert hits[0].label == "10y/3m10y 250mm 2"
 
     # Same dates (coupon switch) MUST NOT match as a spread
@@ -357,7 +357,7 @@ def test_weighted_3leg_fly_and_4leg_two_spreads(config_dv01) -> None:
                  notional_mm=21, dv01=15_872.0, package_key="pkg:box", package_id="pkg-box", package_legs=4),
     ]
     bhits = match_cluster(box, config_dv01)
-    assert [h.structure_type for h in bhits] == [StructureType.SPREAD, StructureType.SPREAD]
+    assert [h.structure_type for h in bhits] == [StructureType.CURVE, StructureType.CURVE]
 
 
 def test_swap_spread_flag_on_single_leg_and_curve_box(config_dv01) -> None:
@@ -379,7 +379,7 @@ def test_swap_spread_flag_on_single_leg_and_curve_box(config_dv01) -> None:
                  package_spread=-0.0010375, package_spread_notation=3),
     ]
     h2 = match_cluster(box_legs, config_dv01)[0]
-    assert h2.structure_type is StructureType.SPREAD
+    assert h2.structure_type is StructureType.CURVE
     assert h2.swap_spread is True
     assert h2.level_source is LevelSource.LEG_RATES
 
@@ -401,7 +401,7 @@ def test_roll_plus_distant_leg_matches_as_roll_spread_and_outright(config_dv01) 
                  package_key="pkg:r15", package_id="pkg-r15", package_legs=3),
     ]
     hits = match_cluster(legs, config_dv01)
-    assert sorted(h.structure_type.value for h in hits) == ["outright", "spread"]
+    assert sorted(h.structure_type.value for h in hits) == ["curve", "outright"]
 
 
 def test_split_fill_swap_spread_tagged_in_match_cluster(config_dv01) -> None:
@@ -474,7 +474,7 @@ def test_allocated_block_spread_12_legs(config_dv01) -> None:
         ])
     hits = match_cluster(legs, config_dv01)
     assert len(hits) == 6
-    assert all(h.structure_type is StructureType.SPREAD and h.tenors == ("2y", "5y") for h in hits)
+    assert all(h.structure_type is StructureType.CURVE and h.tenors == ("2y", "5y") for h in hits)
 
 
 def test_multi_tenor_imm_roll_bundle_10_legs(config_dv01) -> None:
@@ -505,7 +505,7 @@ def test_multi_tenor_imm_roll_bundle_10_legs(config_dv01) -> None:
         ])
     hits = match_cluster(legs, config_dv01)
     assert len(hits) == 5
-    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert all(h.structure_type is StructureType.CURVE for h in hits)
     assert {h.tenors for h in hits} == {(s[0], s[0]) for s in specs}
 
 
@@ -553,7 +553,7 @@ def test_six_leg_imm_roll_bundle_matches_as_rolls_not_fake_flies(config_dv01) ->
         ])
     hits = match_cluster(legs, config_dv01)
     assert len(hits) == 3
-    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert all(h.structure_type is StructureType.CURVE for h in hits)
     assert {h.tenors for h in hits} == {("5y", "5y"), ("10y", "10y"), ("30y", "30y")}
 
 
@@ -620,7 +620,7 @@ def test_allocated_block_spread_tie_breaks_equal_dv01_by_rate(config_dv01) -> No
     ]
     hits = match_cluster(legs, config_dv01)
     assert len(hits) == 3
-    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert all(h.structure_type is StructureType.CURVE for h in hits)
     assert all(h.level == pytest.approx(-5.75) for h in hits)
     assert all(h.swap_spread is False for h in hits)
 
@@ -667,7 +667,7 @@ def test_semiannual_dec_jun_imm_roll_bundle_matches(config_dv01) -> None:
         ])
     hits = match_cluster(legs, config_dv01)
     assert len(hits) == 3
-    assert all(h.structure_type is StructureType.SPREAD for h in hits)
+    assert all(h.structure_type is StructureType.CURVE for h in hits)
     assert {h.tenors for h in hits} == {("2y", "2y"), ("7y", "7y"), ("25y", "25y")}
 
 

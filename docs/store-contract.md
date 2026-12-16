@@ -72,22 +72,22 @@ One row per USD SOFR fixed/float swap as it traded, including legs that never ma
 
 ## structures
 
-One row per outright, spread or fly identified from active legs.
+One row per outright, curve or fly identified from active legs.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `structure_key` | string | First 16 hex characters of the SHA-1 of the sorted leg keys. Primary key. |
 | `execution_ts` | timestamp[us, UTC] | Earliest execution time among its legs. |
 | `event_ts` | timestamp[us, UTC] | Earliest event time among its legs. |
-| `structure_type` | string | `outright`, `spread` or `fly`. |
+| `structure_type` | string | `outright`, `curve` or `fly`. |
 | `label` | string | Human-readable, e.g. `5y10y30y Fly 56mm -4.3`. For display, never for parsing. |
 | `tenors` | string | Leg tenor labels joined by `\|`, in ascending tenor order. |
-| `size_mm` | float | Notional in millions of the sizing leg: the outright leg, the short leg of a spread, or the shorter wing of a fly. |
+| `size_mm` | float | Notional in millions of the sizing leg: the outright leg, the short leg of a curve, or the shorter wing of a fly. |
 | `dv01` | float | DV01 of the sizing leg, from the same static estimate as `legs.dv01`. |
 | `meaningful` | bool | `dv01` at or above the cutoff in force when it was written. |
-| `level` | float? | Traded level. Outright: fixed rate in percent. Spread and fly: bp in `level_convention`. Null when it can't be recovered. |
+| `level` | float? | Traded level. Outright: fixed rate in percent. Curve and fly: bp in `level_convention`. Null when it can't be recovered. |
 | `level_source` | string | Where `level` came from; see below. |
-| `level_convention` | string | `spread=long-short; fly=2*belly-wings; bp`. **The sign always comes from the leg rates, never from the package field**, which may encode side. |
+| `level_convention` | string | `curve=long-short; fly=2*belly-wings; bp`. **The sign always comes from the leg rates, never from the package field**, which may encode side. |
 | `raw_package_value` | float? | The package price or spread as reported, untouched. |
 | `confidence` | string | `high`, `medium` or `low`: how well the leg sizes fit the structure's DV01 ratio. Capped at `medium` when the level is unrecovered or the package disagrees with the leg rates. |
 | `n_legs` | int | 1, 2 or 3. |
@@ -101,7 +101,7 @@ One row per outright, spread or fly identified from active legs.
 | Value | Meaning |
 |---|---|
 | `fixed_rate` | Outright at market: the leg's fixed rate. |
-| `leg_rates` | Spread or fly computed from its legs' fixed rates. |
+| `leg_rates` | Curve or fly computed from its legs' fixed rates. |
 | `package_price` / `package_spread` | Magnitude from the package field, confirmed by the leg rates within 0.5bp; sign from the leg rates. |
 | `package_spread_percent` | As `package_spread`, but the filer put a decimal spread in percent, so it was read ×100 and confirmed the same way. |
 | `unrecovered_upfront` | A leg carries an upfront, so the fixed rate is off-market and no level is given. **With a curve this is recoverable:** price the leg at its fixed rate, and compare that value with `upfront_amount`. |
@@ -111,9 +111,9 @@ One row per outright, spread or fly identified from active legs.
 ## For a pricing consumer
 
 - **Price legs, not structures.** Each leg row has dates, fixed rate, notional, upfront and execution time. That is everything needed to value it at a then-live curve, and to compare its traded rate (or upfront) with mid. The structure `level` is a convenience summary.
-- **Infer side per leg, then combine** using `leg_keys`. For a spread or fly, the leg order and `level_convention` say which leg is long and which is short.
+- **Infer side per leg, then combine** using `leg_keys`. For a curve or fly, the leg order and `level_convention` say which leg is long and which is short.
 - **Use only `status == "active"` legs.** Exclude `compression == True` (packages over 20 legs and seasoned book consolidations) from flow, the same way Flow Radar does.
 - **Rolls and switches come tagged in the manifest:**
-  - a roll is a two-leg spread whose legs end less than 0.6 years apart (up to two IMM quarters, e.g. Dec→Mar or Dec→Jun IMM rolls);
+  - a roll is a two-leg curve whose legs end less than 0.6 years apart (up to two IMM quarters, e.g. Dec→Mar or Dec→Jun IMM rolls);
   - a switch is two same-dates, same-notional outrights in one `package_id`.
   - Both have legs that largely offset. Decide how to treat them, but don't count them twice as new risk.
