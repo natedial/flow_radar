@@ -303,7 +303,7 @@ def _prepare_day(
             if d is None or not isinstance(lkeys, str) or not lkeys:
                 continue
             parts = lkeys.split("|")
-            if stype == "outright" and len(parts) == 1:
+            if stype in ("outright", "spread") and len(parts) == 1:
                 leg_sign[parts[0]] = d
             elif stype == "curve" and len(parts) == 2:
                 leg_sign[parts[0]] = -d
@@ -667,8 +667,31 @@ def build_daily_brief(
     # 6. Non-directional & reference footer
     active_sk = set(prep.structures["structure_key"]) if not prep.structures.empty else set()
     ss_all = prep.structures[prep.structures["swap_spread"]] if not prep.structures.empty else prep.structures
-    ss_out = int((ss_all["structure_type"] == "outright").sum()) if not ss_all.empty else 0
-    ss_box = len(ss_all) - ss_out
+    ss_detail = ""
+    if not ss_all.empty and "spread_kind" in ss_all.columns and ss_all["spread_kind"].notna().any():
+        kind_labels = (("hl", "HL"), ("mms", "MMS"), ("invoice", "Invoice"), ("box", "Box"), ("other", "Other"))
+        parts = []
+        for k, title in kind_labels:
+            sub = ss_all[ss_all["spread_kind"] == k]
+            if not sub.empty:
+                parts.append(f"{title}: {_fmt_dv01_m(float(sub['dv01'].sum()))}/{len(sub)}")
+        if parts:
+            ss_detail = f" ({', '.join(parts)})"
+    elif not ss_all.empty:
+        ss_single = int(ss_all["structure_type"].isin(["spread", "outright"]).sum())
+        ss_box = len(ss_all) - ss_single
+        ss_detail = f" ({ss_single} single-leg, {ss_box} curve boxes)"
+    cand_note = ""
+    if not prep.structures.empty and "spread_kind" in prep.structures.columns:
+        c_inv = int((prep.structures["spread_kind"] == "candidate_invoice").sum())
+        c_mms = int((prep.structures["spread_kind"] == "candidate_mms").sum())
+        c_parts = []
+        if c_inv:
+            c_parts.append(f"{c_inv} invoice")
+        if c_mms:
+            c_parts.append(f"{c_mms} MMS")
+        if c_parts:
+            cand_note = f" | **EOD candidates:** {', '.join(c_parts)}"
     roll_cnt = len(prep.roll_keys & active_sk)
     switch_pairs = len(prep.switch_keys & active_sk) // 2
     capped_cnt = int(prep.structures["capped"].sum()) if not prep.structures.empty else 0
@@ -676,7 +699,7 @@ def build_daily_brief(
         [
             "",
             "### 6. Non-Directional & Reference Activity",
-            f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures ({ss_out} outrights, {ss_box} curve boxes)",
+            f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures{ss_detail}{cand_note}",
             f"- **Rolls (`<0.6y`):** {_fmt_dv01_m(tot_roll)}/bp across {roll_cnt} curves | **Switches:** {switch_pairs} pairs",
             f"- **Excluded:** {prep.compression_legs:,} compression/consolidation legs, {prep.cancelled_legs:,} cancelled | **Capped prints:** {capped_cnt}",
         ]

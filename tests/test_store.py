@@ -31,7 +31,7 @@ SPEC_LEG_COLUMNS = (
 SPEC_STRUCTURE_COLUMNS = (
     "structure_key, execution_ts, event_ts, structure_type, label, tenors, size_mm, dv01, "
     "meaningful, level, level_source, level_convention, raw_package_value, confidence, n_legs, "
-    "leg_keys, swap_spread, capped, status"
+    "leg_keys, swap_spread, spread_kind, spread_ref, capped, status"
 )
 DAY = date(2026, 7, 22)
 

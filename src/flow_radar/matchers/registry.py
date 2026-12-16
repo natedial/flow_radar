@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from itertools import combinations
+from typing import TYPE_CHECKING, Optional
 
 from flow_radar.cluster import MAX_PACKAGE_LEGS
 from flow_radar.dv01.base import Dv01Provider
@@ -11,6 +12,9 @@ from flow_radar.matchers.outright import match_outrights
 from flow_radar.matchers.curve import match_curve_pair, try_match_curve
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 from flow_radar.normalize import is_benchmark_tenor
+
+if TYPE_CHECKING:
+    from flow_radar.treasury import TreasuryCalendar
 
 # Above this leg count, general combinatorial fly/curve matching invents false
 # packages (e.g. cross-IMM flies out of roll bundles or arbitrary curves out of
@@ -174,7 +178,11 @@ def _is_split_swap_spread(legs: list[SwapLeg]) -> bool:
 
 
 def _match_small_cluster(
-    legs: list[SwapLeg], dv01: Dv01Provider, *, linked: bool
+    legs: list[SwapLeg],
+    dv01: Dv01Provider,
+    *,
+    linked: bool,
+    treasury: Optional[TreasuryCalendar] = None,
 ) -> list[StructureHit]:
     """Inside an SDR-linked package every tenor may pair (the link is the
     evidence). In the unlinked same-timestamp pool only benchmark tenors with
@@ -187,7 +195,7 @@ def _match_small_cluster(
     same_start = not linked
 
     if linked and _is_split_swap_spread(remaining):
-        return match_outrights(remaining, dv01, force_swap_spread=True)
+        return match_outrights(remaining, dv01, force_swap_spread=True, treasury=treasury)
 
     if linked and len(remaining) == 4:
         two_curves = _try_match_two_curves(remaining, dv01)
@@ -216,7 +224,7 @@ def _match_small_cluster(
         used = {id(leg) for leg in hit.legs}
         remaining = [leg for leg in remaining if id(leg) not in used]
 
-    hits.extend(match_outrights(remaining + leftovers, dv01))
+    hits.extend(match_outrights(remaining + leftovers, dv01, treasury=treasury))
     return hits
 
 
@@ -225,6 +233,7 @@ def match_cluster(
     dv01: Dv01Provider,
     *,
     max_package_match_legs: int = MAX_PACKAGE_MATCH_LEGS,
+    treasury: Optional[TreasuryCalendar] = None,
 ) -> list[StructureHit]:
     """Identify structures within one cluster (richest first).
 
@@ -249,7 +258,7 @@ def match_cluster(
             if structured is not None:
                 hits.extend(structured)
             else:
-                hits.extend(match_outrights(group, dv01))
+                hits.extend(match_outrights(group, dv01, treasury=treasury))
         else:
-            hits.extend(_match_small_cluster(group, dv01, linked=linked))
+            hits.extend(_match_small_cluster(group, dv01, linked=linked, treasury=treasury))
     return hits

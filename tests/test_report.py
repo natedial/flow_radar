@@ -101,4 +101,4 @@ def test_report_excludes_swap_spread_boxes_from_disagreements() -> None:
     assert r.swap_spread_boxes == 1
     assert r.package_checked == 0
     assert r.worst_disagreements == []
-    assert "swap spreads:      1 (0 outrights, 1 curve boxes)" in format_report(r)
+    assert "swap spreads:      1 (0 single-leg, 1 curve boxes)" in format_report(r)

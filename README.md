@@ -48,7 +48,7 @@ The partition date is the execution date in New York. Re-running gives the same 
 
 **`legs`**: one row per trade. `leg_key` (first report's dissemination id), `dissemination_id`, `original_dissemination_id`, `status` (`active`/`cancelled`), `action_type`, `event_type`, `execution_ts`, `event_ts` (first report), `source_file_date`, `terminated_ts`, `termination_event`, `effective_date`, `expiration_date`, `tenor_years`, `tenor_label`, `forward_start_years`, `notional` (USD, as first traded), `current_notional`, `notional_capped`, `fixed_rate_pct`, `upfront_amount`, `upfront_type`, `dv01` (USD/bp), `package_indicator`, `package_price`, `package_price_notation`, `package_spread`, `package_spread_notation`, `package_legs` (legs in its SDR package; packages over 20 and seasoned consolidations are not matched), `package_id` (identity of that package), `compression` (true for >20-leg dumps or seasoned book consolidations), `cleared`, `block`, `platform`, `underlier`, `embedded_option_type`, `prime_brokerage`, `post_priced`, `structure_key`.
 
-**`structures`**: one row per structure. `structure_key` (hash of sorted leg keys), `execution_ts`, `event_ts`, `structure_type`, `label`, `tenors`, `size_mm`, `dv01`, `meaningful`, `level`, `level_source`, `level_convention`, `raw_package_value`, `confidence`, `n_legs`, `leg_keys`, `swap_spread`, `capped`, `status`.
+**`structures`**: one row per structure. `structure_key` (hash of sorted leg keys), `execution_ts`, `event_ts`, `structure_type` (`outright`, `spread`, `curve`, `fly`), `label`, `tenors`, `size_mm`, `dv01`, `meaningful`, `level`, `level_source`, `level_convention`, `raw_package_value`, `confidence`, `n_legs`, `leg_keys`, `swap_spread`, `spread_kind`, `spread_ref`, `capped`, `status`.
 
 Use `execution_ts` to cross-reference against a mid; `event_ts` is when the trade was first published.
 
@@ -59,10 +59,13 @@ The full contract for consumers, with every column's units, conventions and null
 | Type | Example | Size and DV01 |
 |------|---------|---------------|
 | Outright | `10y SFR 250mm 4.07`, `1y5y SFR 100mm 4.10` | trade notional |
+| Spread | `10y HL 50mm -39.4`, `2y MMS (Nov28) 100mm -14.3`, `TYH7 Invoice 350mm` | trade notional |
 | Curve | `2s10s 250mm 20`, `3s5s fwd 2m 50mm` | short leg |
 | Fly | `5y10y30y Fly 56mm -4.3` | shorter wing |
 
-**Convention** (`level_convention`): curve = long-tenor rate − short-tenor rate; fly = 2 × belly − wings; both in bp. Outright level is the fixed rate in percent. Forward starts appear as a prefix (`1y5y`) or ` fwd 2m`.
+**Swap vs. Treasury classification (`spread_kind` / `spread_ref`):** Backed by a daily-cached US TreasuryDirect reference calendar (`treasury.py`) for active OTR/WI maturities (`2y–30y`) and statutory CBOT deliverable baskets (`TU`, `FV`, `TY`, `UXY`, `US`, `WN`). Confirmed single-leg swap-spread packages (`package_spread` or single-leg packages matching CBOT/OTR dates) become `structure_type = "spread"` with `spread_kind` in `{hl, mms, invoice, other}` and spread level in bp; multi-leg swap-spread curve boxes keep `structure_type = "curve"` with `spread_kind = "box"`. Unflagged (`package_indicator = false`) prints on exact OTR/CTD dates stay `outright` with `spread_kind` in `{candidate_mms, candidate_invoice}` pending EOD TRACE/EFP reconciliation.
+
+**Convention** (`level_convention`): curve = long-tenor rate − short-tenor rate; fly = 2 × belly − wings; both in bp. Outright level is the fixed rate in percent; swap spread level is in bp. Forward starts appear as a prefix (`1y5y`) or ` fwd 2m`.
 
 **`level_source`**:
 
@@ -81,14 +84,14 @@ The package's own signed value is kept in `raw_package_value`. Package notation 
 
 One small JSON file per New York date, for an agent to read without opening Parquet. Rebuild one with `flow-radar manifest --date YYYY-MM-DD`.
 
-- `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, `roll`, `switch`, `swap_spread`, and `capped`.
+- `meaningful_structures`: active structures with DV01 at or above `meaningful_cutoff_usd`, largest first, each with label, type, tenors, size, DV01, level, level source, confidence, execution time, `structure_key`, how many legs carry an upfront, `roll`, `switch`, `swap_spread`, `spread_kind`, `spread_ref`, and `capped`.
 - `patterns`: flagged client-behavior patterns for spotting growing pockets of dealer imbalance, with multi-day continuation totals across the history window:
   - `west_coast`: repeat-coupon institutional outright clips (`>= 1y`) on the exact same `(effective_date, expiration_date, fixed_rate_pct)` across multiple timestamps (`>= 2` clips `>= $100k/bp`, `>= $300k/bp` total), excluding standard quarter-point IMM MAC swaps and swap spreads.
   - `pod_shop`: staggered forward-vs-forward curves and flies where all legs start `>= 1y` forward with distinct forward starts (e.g. `3y2y/5y5y`, `10y10y/20y20y`, `11y5y/16y5y/21y5y Fly`).
 - `risk_by_tenor`: gross DV01, leg count and the DV01 from meaningful structures, per tenor point (`<1y`, 1y–10y, 12y, 15y, 20y, 25y, 30y, 40y, 50y), for the date and the 4 business days before it (`null` where the store has no partition). Each leg counts at its end date, so a 1y5y counts at 6y. Compression packages and cancelled trades are left out. `roll_dv01`, `switch_dv01`, and `swap_spread_dv01` are the parts of each point's DV01 that come from rolls, switches, and swap spreads.
 - `roll`: a two-leg curve whose legs end less than 0.6 years apart (up to two IMM quarters — e.g. Dec→Mar or Dec→Jun IMM rolls, or a seasoned 30y against a new 30y). The legs largely offset, so rolls are tagged, never dropped.
 - `switch`: one of two outrights traded in one package (`package_id`) with the same dates and notional at different coupons (a coupon switch). The pair nets to about no rate risk, so it is tagged the same way.
-- `counts`: structures by type, level sources, meaningful count, roll count, switch count (pairs), swap spread count, capped structure count, and the compression and cancelled legs left out.
+- `counts`: structures by type, level sources, meaningful count, roll count, switch count (pairs), swap spread count (plus `swap_spreads_by_kind` and `spread_candidates`), capped structure count, and the compression and cancelled legs left out.
 
 No side, sector or pressure judgement: the manifest only filters and totals the store. `schema_version` changes if the shape does.
 

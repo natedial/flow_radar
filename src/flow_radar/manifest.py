@@ -186,6 +186,8 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "roll": r.structure_key in rolls_today,
             "switch": r.structure_key in switches_today,
             "swap_spread": bool(getattr(r, "swap_spread", False)),
+            "spread_kind": _clean(getattr(r, "spread_kind", None)),
+            "spread_ref": _clean(getattr(r, "spread_ref", None)),
             "capped": bool(getattr(r, "capped", False)),
         }
         for r in meaningful.itertuples(index=False)
@@ -223,6 +225,18 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
     excluded_compression = int(((legs["status"] == "active") & _is_compressed(legs)).sum())
     swap_spreads = int(active["swap_spread"].sum()) if "swap_spread" in active.columns else 0
     capped_count = int(active["capped"].sum()) if "capped" in active.columns else 0
+    if "spread_kind" in active.columns:
+        sk_series = active["spread_kind"].dropna().astype(str)
+        ss_by_kind = {
+            k: int(v)
+            for k, v in sk_series[~sk_series.str.startswith("candidate_")].value_counts().sort_index().items()
+        }
+        cand_by_kind = {
+            k: int(v)
+            for k, v in sk_series[sk_series.str.startswith("candidate_")].value_counts().sort_index().items()
+        }
+    else:
+        ss_by_kind, cand_by_kind = {}, {}
     return {
         "schema_version": SCHEMA_VERSION,
         "date": day.isoformat(),
@@ -238,6 +252,8 @@ def build_manifest(store_root: Path, day: date, *, cutoff: float, history_days: 
             "rolls": len(rolls_today & set(active["structure_key"])),
             "switches": len(switches_today & set(active["structure_key"])) // 2,
             "swap_spreads": swap_spreads,
+            "swap_spreads_by_kind": ss_by_kind,
+            "spread_candidates": cand_by_kind,
             "capped": capped_count,
             "excluded": {
                 "compression_legs": excluded_compression,
