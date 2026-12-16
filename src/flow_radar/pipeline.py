@@ -24,6 +24,7 @@ from flow_radar.models import StructureHit, SwapLeg
 from flow_radar.normalize import normalize_frame
 from flow_radar.report import RunReport, build_report, format_report
 from flow_radar.store import legs_frame, partition_date, structures_frame, write_partitions
+from flow_radar.treasury import TreasuryCalendar, load_treasury_calendar
 
 DEFAULT_LOOKBACK = 5
 LATEST_SEARCH_DAYS = 5
@@ -52,6 +53,7 @@ def build_window(
     dv01_path: Path | None = None,
     cache_dir: Path | None = None,
     client: httpx.Client | None = None,
+    treasury: TreasuryCalendar | None = None,
 ) -> RunResult:
     """Rebuild every execution-date partition in the `lookback` weekdays ending at `day`."""
     store_root = Path(store_root)
@@ -74,9 +76,14 @@ def build_window(
 
     legs = size_packages(legs)
     active, compressions = split_compressions([leg for leg in legs if leg.status == "active"])
+    cal = treasury if treasury is not None else load_treasury_calendar(
+        cache_dir or default_cache_dir(),
+        min_maturity=start,
+        client=client,
+    )
     hits: list[StructureHit] = []
     for cluster in cluster_for_matching(active):
-        hits.extend(match_cluster(cluster, dv01))
+        hits.extend(match_cluster(cluster, dv01, treasury=cal))
 
     # every calendar day, so a weekend that no longer has legs is rewritten empty
     dates = sorted(set(window) | {partition_date(leg.execution_ts) for leg in legs})

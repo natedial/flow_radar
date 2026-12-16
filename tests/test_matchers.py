@@ -367,7 +367,9 @@ def test_swap_spread_flag_on_single_leg_and_curve_box(config_dv01) -> None:
         package_spread=-0.00645, package_spread_notation=3,
     )
     h1 = match_cluster([single_ss], config_dv01)[0]
+    assert h1.structure_type is StructureType.SPREAD
     assert h1.swap_spread is True
+    assert h1.level == pytest.approx(-64.5)
 
     # 5s10s swap-spread curve box: legs +5.9bp, package_spread -10.375bp (disagrees -> swap_spread box)
     box_legs = [
@@ -381,6 +383,7 @@ def test_swap_spread_flag_on_single_leg_and_curve_box(config_dv01) -> None:
     h2 = match_cluster(box_legs, config_dv01)[0]
     assert h2.structure_type is StructureType.CURVE
     assert h2.swap_spread is True
+    assert h2.spread_kind == "box"
     assert h2.level_source is LevelSource.LEG_RATES
 
 
@@ -415,7 +418,7 @@ def test_split_fill_swap_spread_tagged_in_match_cluster(config_dv01) -> None:
     ]
     hits = match_cluster(fills, config_dv01)
     assert len(hits) == 2
-    assert all(h.structure_type is StructureType.OUTRIGHT and h.swap_spread is True for h in hits)
+    assert all(h.structure_type is StructureType.SPREAD and h.swap_spread is True for h in hits)
 
 
 def test_allocated_block_fly_9_legs(config_dv01) -> None:

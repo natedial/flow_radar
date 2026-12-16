@@ -8,6 +8,7 @@ from typing import Optional
 
 class StructureType(str, Enum):
     OUTRIGHT = "outright"
+    SPREAD = "spread"
     CURVE = "curve"
     FLY = "fly"
     UNMATCHED = "unmatched"
@@ -92,7 +93,7 @@ class StructureHit:
     structure_type: StructureType
     label: str
     tenors: tuple[str, ...]
-    size_mm: float                     # outright: notional; spread: short leg; fly: shorter wing
+    size_mm: float                     # outright/spread: notional; curve: short leg; fly: shorter wing
     dv01: float                        # USD per bp of the leg that defines size_mm
     meaningful: bool
     level: Optional[float]
@@ -105,6 +106,8 @@ class StructureHit:
     event_ts: datetime
     status: str = "active"
     swap_spread: bool = False
+    spread_kind: Optional[str] = None  # "hl"|"mms"|"invoice"|"box"|"other"|"candidate_mms"|"candidate_invoice"
+    spread_ref: Optional[str] = None   # e.g. "10y HL", "10y MMS (Nov36)", "TYH7 Invoice"
     capped: bool = False
 
     @property

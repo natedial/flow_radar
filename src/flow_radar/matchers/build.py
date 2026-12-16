@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 from itertools import combinations
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence
 
 from flow_radar.dv01.base import Dv01Provider
-from flow_radar.labels import curve_label, fly_label, outright_label
+from flow_radar.labels import curve_label, fly_label, outright_label, swap_spread_label
 from flow_radar.level import NOTATION_BP, NOTATION_DECIMAL, LevelResult, source_level
 from flow_radar.models import Confidence, LevelSource, StructureHit, StructureType, SwapLeg
+
+if TYPE_CHECKING:
+    from flow_radar.treasury import TreasuryCalendar
 
 _UNRECOVERED = {
     LevelSource.UNRECOVERED,
@@ -138,14 +141,89 @@ def _has_valid_package_spread(leg: SwapLeg) -> bool:
     return abs(leg.package_spread) < limit
 
 
-def _is_swap_spread(
-    structure_type: StructureType, ordered: Sequence[SwapLeg], level: LevelResult
-) -> bool:
-    """Whether the structure appears to be a SOFR swap-spread package (with an off-SDR UST leg)."""
-    if structure_type is StructureType.OUTRIGHT:
-        (leg,) = ordered
-        return leg.package_legs == 1 and _has_valid_package_spread(leg)
-    return level.package_agrees is False and all(_has_valid_package_spread(leg) for leg in ordered)
+def _is_hl_anniversary(leg: SwapLeg) -> bool:
+    """Spot-starting whole-year anniversary swap (>=1.5y) characteristic of headline swap spreads."""
+    if leg.forward_start_years >= 0.05 or leg.tenor_years < 1.5:
+        return False
+    return (
+        leg.effective_date.month == leg.expiration_date.month
+        and abs(leg.effective_date.day - leg.expiration_date.day) <= 3
+    )
+
+
+def _classify_spread(
+    structure_type: StructureType,
+    ordered: Sequence[SwapLeg],
+    level: LevelResult,
+    *,
+    force_swap_spread: bool = False,
+    treasury: Optional[TreasuryCalendar] = None,
+) -> tuple[StructureType, bool, Optional[str], Optional[str]]:
+    """Classify swap-vs-Treasury spreads and unflagged candidates.
+
+    Returns ``(resolved_type, swap_spread, spread_kind, spread_ref)``.
+    Confirmed single-leg swap spreads are promoted from ``OUTRIGHT`` to
+    ``StructureType.SPREAD`` with ``spread_kind`` in ``{hl, mms, invoice, other}``.
+    Multi-leg swap-spread curve/fly boxes keep their curve/fly type with
+    ``swap_spread=True`` and ``spread_kind="box"``.
+    Unflagged ``package_indicator=False`` outrights landing on exact CBOT
+    delivery/CTD or active OTR maturity dates stay ``OUTRIGHT`` with
+    ``spread_kind`` in ``{candidate_invoice, candidate_mms}`` pending EOD
+    EFP/TRACE reconciliation.
+    """
+    if structure_type is not StructureType.OUTRIGHT:
+        is_box = force_swap_spread or (
+            level.package_agrees is False and all(_has_valid_package_spread(leg) for leg in ordered)
+        )
+        if not is_box:
+            return structure_type, False, None, None
+        tenors_str = "/".join(leg.tenor_label for leg in ordered)
+        return structure_type, True, "box", f"{tenors_str} Box"
+
+    (leg,) = ordered
+    as_of = leg.execution_ts.date()
+    is_spot = leg.forward_start_years < 0.05
+    is_hl = _is_hl_anniversary(leg)
+    inv = treasury.match_invoice(as_of, leg.effective_date, leg.expiration_date) if treasury is not None else None
+    mms_otr = (
+        treasury.match_mms(as_of, leg.expiration_date, allow_ootr=False)
+        if (treasury is not None and is_spot and not is_hl)
+        else None
+    )
+    mms_any = mms_otr or (
+        treasury.match_mms(as_of, leg.expiration_date, allow_ootr=True)
+        if (treasury is not None and is_spot and not is_hl)
+        else None
+    )
+
+    confirmed = (
+        force_swap_spread
+        or (leg.package_legs == 1 and _has_valid_package_spread(leg))
+        or (
+            leg.package_indicator
+            and leg.package_legs == 1
+            and leg.upfront_type is None
+            and (inv is not None or mms_otr is not None)
+        )
+    )
+    if confirmed:
+        if inv is not None:
+            return StructureType.SPREAD, True, "invoice", inv.ref
+        if mms_any is not None:
+            return StructureType.SPREAD, True, "mms", mms_any.ref
+        if is_hl:
+            return StructureType.SPREAD, True, "hl", f"{leg.tenor_label} HL"
+        return StructureType.SPREAD, True, "other", f"{leg.tenor_label} Spread"
+
+    # Unflagged outrights landing on exact CBOT CTD or active OTR maturity dates:
+    # keep as OUTRIGHT (preserving e.g. West Coast swaption-delta detection) and
+    # tag as candidates for EOD EFP/TRACE reconciliation.
+    if not leg.package_indicator:
+        if inv is not None:
+            return StructureType.OUTRIGHT, False, "candidate_invoice", inv.contract
+        if mms_otr is not None:
+            return StructureType.OUTRIGHT, False, "candidate_mms", mms_otr.ref
+    return StructureType.OUTRIGHT, False, None, None
 
 
 def build_hit(
@@ -156,11 +234,22 @@ def build_hit(
     *,
     cap_confidence: bool = False,
     force_swap_spread: bool = False,
+    treasury: Optional[TreasuryCalendar] = None,
 ) -> StructureHit:
     ordered = tuple(sorted(legs, key=leg_order_key))
-    sizing = ordered[0]  # outright leg, short leg of a curve, shorter wing of a fly
+    sizing = ordered[0]  # outright/spread leg, short leg of a curve, shorter wing of a fly
     level = source_level(structure_type, ordered)
-    struct_dv01 = _structure_dv01(structure_type, ordered)
+    resolved_type, is_ss, spread_kind, spread_ref = _classify_spread(
+        structure_type,
+        ordered,
+        level,
+        force_swap_spread=force_swap_spread,
+        treasury=treasury,
+    )
+    if resolved_type is StructureType.SPREAD and structure_type is not StructureType.SPREAD:
+        level = source_level(StructureType.SPREAD, ordered)
+
+    struct_dv01 = _structure_dv01(resolved_type, ordered)
 
     if ratio_error is None:
         confidence = Confidence.HIGH
@@ -170,16 +259,18 @@ def build_hit(
         confidence = _cap(confidence)
 
     tenors = tuple(leg.tenor_label for leg in ordered)
-    if structure_type is StructureType.OUTRIGHT:
+    if resolved_type is StructureType.SPREAD:
+        label = swap_spread_label(sizing, spread_ref, level.level)
+    elif resolved_type is StructureType.OUTRIGHT:
         label = outright_label(sizing, level.level)
-    elif structure_type is StructureType.CURVE:
+    elif resolved_type is StructureType.CURVE:
         label = curve_label(ordered, level.level)
     else:
         label = fly_label(ordered, level.level)
 
     return StructureHit(
         structure_key=structure_key([leg.leg_key for leg in ordered]),
-        structure_type=structure_type,
+        structure_type=resolved_type,
         label=label,
         tenors=tenors,
         size_mm=sizing.notional_mm,
@@ -194,6 +285,8 @@ def build_hit(
         execution_ts=min(leg.execution_ts for leg in ordered),
         event_ts=min(leg.event_ts for leg in ordered),
         status="active",
-        swap_spread=force_swap_spread or _is_swap_spread(structure_type, ordered, level),
+        swap_spread=is_ss,
+        spread_kind=spread_kind,
+        spread_ref=spread_ref,
         capped=any(leg.notional_capped for leg in ordered),
     )

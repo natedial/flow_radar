@@ -108,9 +108,38 @@ def _leg_level_bp(structure_type: StructureType, rates: Sequence[float]) -> floa
     return (2 * belly - w1 - w3) * 100
 
 
+def swap_spread_level(leg: SwapLeg) -> LevelResult:
+    """Recover swap-vs-Treasury spread level in bp from a single-leg package_spread field.
+
+    DTCC filers report decimal spreads as either raw decimals (`-0.00394` -> `-39.4bp`)
+    or percentages (`-0.394` -> `-39.4bp`), or directly in basis points (`notation=4`).
+    """
+    raw = leg.package_spread if leg.package_spread is not None else leg.package_price
+    spr = leg.package_spread
+    notation = leg.package_spread_notation
+    if spr is None or notation not in (NOTATION_DECIMAL, NOTATION_BP):
+        return LevelResult(None, LevelSource.UNRECOVERED, raw, None)
+    if notation == NOTATION_BP:
+        if abs(spr) <= 200.0:
+            return LevelResult(round(spr, 4), LevelSource.PACKAGE_SPREAD, spr, True)
+        return LevelResult(None, LevelSource.UNRECOVERED, spr, None)
+    # NOTATION_DECIMAL
+    if abs(spr) < 1e-9:
+        return LevelResult(0.0, LevelSource.PACKAGE_SPREAD, spr, True)
+    if abs(spr) <= 0.015:
+        return LevelResult(round(spr * 10_000.0, 4), LevelSource.PACKAGE_SPREAD, spr, True)
+    if abs(spr) <= 2.0:
+        return LevelResult(round(spr * 100.0, 4), LevelSource.PACKAGE_SPREAD_PERCENT, spr, True)
+    return LevelResult(None, LevelSource.UNRECOVERED, spr, None)
+
+
 def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> LevelResult:
     """Level for a structure whose legs are sorted by tenor_years ascending."""
     raw = _raw_package_value(legs)
+
+    if structure_type is StructureType.SPREAD:
+        (leg,) = legs
+        return swap_spread_level(leg)
 
     if structure_type is StructureType.OUTRIGHT:
         (leg,) = legs

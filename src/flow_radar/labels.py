@@ -67,6 +67,14 @@ def outright_label(leg: SwapLeg, level: Optional[float]) -> str:
     return f"{base} {format_rate(level)}"
 
 
+def swap_spread_label(leg: SwapLeg, spread_ref: Optional[str], level_bp: Optional[float]) -> str:
+    head = spread_ref or f"{_leg_point(leg)} Spread"
+    base = f"{head} {format_size_mm(leg.notional_mm)}mm"
+    if level_bp is None:
+        return base
+    return f"{base} {format_level_bp(level_bp)}"
+
+
 def curve_label(legs: Sequence[SwapLeg], level_bp: Optional[float]) -> str:
     short, long = legs
     if _has_mixed_starts(legs):

@@ -72,27 +72,29 @@ One row per USD SOFR fixed/float swap as it traded, including legs that never ma
 
 ## structures
 
-One row per outright, curve or fly identified from active legs.
+One row per outright, swap-vs-Treasury spread, curve, or fly identified from active legs.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `structure_key` | string | First 16 hex characters of the SHA-1 of the sorted leg keys. Primary key. |
 | `execution_ts` | timestamp[us, UTC] | Earliest execution time among its legs. |
 | `event_ts` | timestamp[us, UTC] | Earliest event time among its legs. |
-| `structure_type` | string | `outright`, `curve` or `fly`. |
-| `label` | string | Human-readable, e.g. `5y10y30y Fly 56mm -4.3`. For display, never for parsing. |
+| `structure_type` | string | `outright`, `spread` (swap vs. Treasury), `curve`, or `fly`. |
+| `label` | string | Human-readable, e.g. `10y HL 50mm -39.4`, `TYH7 Invoice 350mm`, `5y10y30y Fly 56mm -4.3`. For display, never for parsing. |
 | `tenors` | string | Leg tenor labels joined by `\|`, in ascending tenor order. |
-| `size_mm` | float | Notional in millions of the sizing leg: the outright leg, the short leg of a curve, or the shorter wing of a fly. |
+| `size_mm` | float | Notional in millions of the sizing leg: the outright/spread leg, the short leg of a curve, or the shorter wing of a fly. |
 | `dv01` | float | DV01 of the sizing leg, from the same static estimate as `legs.dv01`. |
 | `meaningful` | bool | `dv01` at or above the cutoff in force when it was written. |
-| `level` | float? | Traded level. Outright: fixed rate in percent. Curve and fly: bp in `level_convention`. Null when it can't be recovered. |
+| `level` | float? | Traded level. Outright: fixed rate in percent. Spread, curve, and fly: bp. Null when it can't be recovered. |
 | `level_source` | string | Where `level` came from; see below. |
 | `level_convention` | string | `curve=long-short; fly=2*belly-wings; bp`. **The sign always comes from the leg rates, never from the package field**, which may encode side. |
 | `raw_package_value` | float? | The package price or spread as reported, untouched. |
 | `confidence` | string | `high`, `medium` or `low`: how well the leg sizes fit the structure's DV01 ratio. Capped at `medium` when the level is unrecovered or the package disagrees with the leg rates. |
 | `n_legs` | int | 1, 2 or 3. |
 | `leg_keys` | string | `leg_key`s joined by `\|`, in ascending end-maturity order. Join to `legs` on these, or on `legs.structure_key`. |
-| `swap_spread` | bool | True for single-leg packages carrying a `package_spread` (SOFR swap vs off-SDR Treasury leg) or multi-leg packages whose `package_spread` disagrees with the SOFR leg-rate level (swap-spread curve boxes). |
+| `swap_spread` | bool | True for confirmed SOFR swap-vs-Treasury spreads (single-leg `spread` structures and multi-leg curve/fly spread boxes). |
+| `spread_kind` | string? | Confirmed: `hl` (headline), `mms` (matched-maturity), `invoice` (CBOT futures CTD), `box` (multi-leg curve box), `other`. Unflagged `outright` candidates awaiting EOD TRACE/EFP reconciliation: `candidate_mms`, `candidate_invoice`. |
+| `spread_ref` | string? | Benchmark or contract reference, e.g. `10y HL`, `10y MMS (Nov36)`, `TYH7 Invoice`, `2y/10y Box`. |
 | `capped` | bool | True if any constituent leg had a CFTC-capped notional (trailing `+`), meaning reported size/DV01 may be a floor. |
 | `status` | string | `active`. Cancelled legs are never matched, so cancelled structures do not occur today. |
 

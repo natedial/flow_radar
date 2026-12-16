@@ -11,7 +11,7 @@ from flow_radar.level import package_candidate_bp
 from flow_radar.lifecycle import LifecycleResult
 from flow_radar.models import StructureHit, StructureType, SwapLeg
 
-_TYPE_ORDER = ("fly", "curve", "outright")
+_TYPE_ORDER = ("fly", "curve", "spread", "outright")
 _SOURCE_ORDER = (
     "package_price",
     "package_spread",
@@ -99,7 +99,9 @@ def build_report(
         package_agreed=sum(1 for h in checked if h.package_agrees),
         worst_disagreements=disagreements[:top_n],
         swap_spread_count=sum(1 for h in hits if h.swap_spread),
-        swap_spread_boxes=sum(1 for h in hits if h.swap_spread and h.structure_type is not StructureType.OUTRIGHT),
+        swap_spread_boxes=sum(
+            1 for h in hits if h.swap_spread and h.structure_type not in (StructureType.SPREAD, StructureType.OUTRIGHT)
+        ),
         meaningful_count=sum(1 for h in hits if h.meaningful),
         meaningful_cutoff=meaningful_cutoff,
         legs_in_large_packages=len(compressions),
@@ -142,9 +144,9 @@ def format_report(report: RunReport) -> str:
     for key, n in _ordered(report.structure_counts, _TYPE_ORDER):
         lines.append(f"    {key:20s} {n}")
     if report.swap_spread_count:
-        outrights = report.swap_spread_count - report.swap_spread_boxes
+        single_leg = report.swap_spread_count - report.swap_spread_boxes
         lines.append(
-            f"  swap spreads:      {report.swap_spread_count} ({outrights} outrights, {report.swap_spread_boxes} curve boxes)"
+            f"  swap spreads:      {report.swap_spread_count} ({single_leg} single-leg, {report.swap_spread_boxes} curve boxes)"
         )
     lines.append("  level sources:")
     for key, n in _ordered(report.level_source_counts, _SOURCE_ORDER):
