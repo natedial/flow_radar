@@ -19,7 +19,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, time, timedelta
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -359,9 +359,13 @@ def _history_sector_averages(
     history_days: int,
     *,
     as_of_hour: Optional[float] = None,
-) -> tuple[dict[str, float], float, float, list[tuple[pd.DataFrame, pd.DataFrame]]]:
-    """Return (avg_clean_by_sector, avg_total_clean, avg_full_day_total_clean, prior_days)."""
-    days = business_days_ending(day, max(1, history_days))
+) -> tuple[dict[str, float], float, float]:
+    """Return (avg_clean_by_sector, avg_total_clean, avg_full_day_total_clean) over available history.
+
+    History is the `history_days` business days before `day`; `day` itself is
+    never included, so the brief does not compare a day against itself.
+    """
+    days = business_days_ending(day - timedelta(days=1), max(1, history_days))
     sec_totals = {s: 0.0 for s in SECTORS}
     full_day_total = 0.0
     prior_days: list[tuple[pd.DataFrame, pd.DataFrame]] = []
