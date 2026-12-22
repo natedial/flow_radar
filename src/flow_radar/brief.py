@@ -657,7 +657,7 @@ def build_daily_brief(
             if net_mode:
                 side_str = _side_display(str(r["structure_type"]), str(r["side"]))
                 edge = r["edge_bp"]
-                edge_str = "—" if pd.isna(edge) else f"{float(edge):+.2f}bp"
+                edge_str = "—" if pd.isna(edge) else f"{float(edge):+.3f}bp"
                 lines.append(
                     f"| {t_str} | {stype} | `{r['label']}` | {_fmt_dv01_k(float(r['dv01']))} | {side_str} | {edge_str} | {flags} |"
                 )
@@ -850,7 +850,7 @@ def build_intraday_brief(
             if net_mode:
                 side_str = _side_display(str(r["structure_type"]), str(r["side"]))
                 edge = r["edge_bp"]
-                edge_str = "" if pd.isna(edge) else f" {float(edge):+.2f}bp"
+                edge_str = "" if pd.isna(edge) else f" {float(edge):+.3f}bp"
                 side_part = f", {side_str}{edge_str}" if side_str != "—" else ""
             else:
                 side_part = ""

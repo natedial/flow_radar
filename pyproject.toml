@@ -32,6 +32,7 @@ packages = ["src/flow_radar"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 
-# ship the DV01 table so a non-editable install finds it (pipeline.default_dv01_path)
+# ship the config so a non-editable install finds it (default_dv01_path, default_bid_offer_path)
 [tool.hatch.build.targets.wheel.force-include]
 "config/dv01_static.yaml" = "flow_radar/data/dv01_static.yaml"
+"config/bid_offer.yaml" = "flow_radar/data/bid_offer.yaml"

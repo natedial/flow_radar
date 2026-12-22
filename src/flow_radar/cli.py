@@ -13,7 +13,8 @@ from flow_radar.brief import (
     parse_as_of_time,
     parse_window_minutes,
 )
-from flow_radar.compare import OK, compare_structures, leg_mids, load_mids
+from flow_radar.compare import compare_structures, leg_mids, load_mids
+from flow_radar.direction import UNKNOWN, BidOffer, add_sides, default_bid_offer_path
 from flow_radar.emit import write_hits
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.manifest import build_manifest, write_manifest
@@ -137,32 +138,43 @@ def brief_cmd(
 @app.command("compare")
 def compare_cmd(
     date: str = typer.Option(..., "--date", help="New York execution date YYYY-MM-DD"),
-    mids: Path = typer.Option(..., "--mids", help="Par SOFR curve snapshots (.csv/.parquet): ts, tenor_years, mid_pct"),
+    mids: Path = typer.Option(
+        ..., "--mids", help="Par SOFR mid ticks: a file or a directory of .parquet (ts, tenor_years, mid_pct)"
+    ),
     output: Path = typer.Option(..., "-o", "--output", help="Write the comparison to .csv or .parquet"),
+    spread_mids: Optional[Path] = typer.Option(
+        None, "--spread-mids", help="Headline swap-spread mid ticks (ts, tenor_years, mid_bp)"
+    ),
     store: Path = typer.Option(Path("data"), "--store", help="Store root"),
-    max_age: int = typer.Option(300, "--max-age", min=0, help="Oldest usable snapshot, in seconds before execution"),
+    bid_offer: Optional[Path] = typer.Option(None, "--bid-offer", help="YAML (default: config/bid_offer.yaml)"),
+    max_age: int = typer.Option(60, "--max-age", min=0, help="Oldest usable tick, in seconds before execution"),
 ) -> None:
-    """Compare traded levels with the mid at execution. Reports a signed edge, never a side."""
+    """Compare traded levels with the mid at execution and infer a side with a confidence."""
     day = _parse_day(date)
     if output.suffix.lower() not in {".csv", ".parquet"}:
         raise typer.BadParameter("--output must end in .csv or .parquet")
+    age = timedelta(seconds=max_age)
     try:
-        curve = load_mids(mids)
+        widths = BidOffer.from_yaml(bid_offer or default_bid_offer_path())
         structures, legs = read_partition(store, "structures", day), read_partition(store, "legs", day)
+        curve = load_mids(mids)
+        spreads = load_mids(spread_mids, value="mid_bp") if spread_mids is not None else None
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(f"flow-radar: {exc}", err=True)
         raise typer.Exit(1) from None
-    result = compare_structures(structures, leg_mids(legs, curve, max_age=timedelta(seconds=max_age)))
+    comparison = compare_structures(
+        structures, legs, leg_mids(legs, curve, max_age=age), spread_mids=spreads, max_age=age
+    )
+    result = add_sides(comparison, widths)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix.lower() == ".parquet":
         result.to_parquet(output, index=False)
     else:
         result.to_csv(output, index=False)
-    counts = result["mid_status"].value_counts()
-    typer.echo(f"Compared {int(counts.get(OK, 0))} of {len(result)} structures → {output}")
-    for status, n in counts.items():
-        if status != OK:
-            typer.echo(f"  {status}: {n}")
+    sided = result["side"] != UNKNOWN
+    typer.echo(f"Assigned a side to {int(sided.sum())} of {len(result)} structures → {output}")
+    for reason, n in result.loc[~sided, "side_reason"].value_counts().items():
+        typer.echo(f"  {reason}: {n}")
 
 
 if __name__ == "__main__":

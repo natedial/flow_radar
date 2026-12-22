@@ -8,9 +8,9 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import TS, make_leg
-from flow_radar.brief import load_sides
 from flow_radar.cli import app
-from flow_radar.compare import compare_structures, leg_mids, load_mids, validate_mids
+from flow_radar.compare import compare_structures, leg_mids, load_mids, tick_mids
+from flow_radar.direction import BidOffer, add_sides, default_bid_offer_path
 from flow_radar.dv01.static import StaticTenorDv01
 from flow_radar.matchers.build import build_hit
 from flow_radar.models import StructureType
@@ -18,14 +18,16 @@ from flow_radar.pipeline import default_dv01_path
 from flow_radar.store import legs_frame, partition_date, structures_frame, write_partitions
 
 DV01 = StaticTenorDv01.from_yaml(default_dv01_path())
+WIDTHS = BidOffer.from_yaml(default_bid_offer_path())
 CURVE = {2.0: 3.50, 5.0: 3.70, 10.0: 4.00, 30.0: 4.20}
+OUTRIGHT, CURVE_T, FLY = StructureType.OUTRIGHT, StructureType.CURVE, StructureType.FLY
 
 
-def mids(*snapshots) -> pd.DataFrame:
+def ticks(*snapshots) -> pd.DataFrame:
     snapshots = snapshots or ((TS - timedelta(seconds=30), 0.0),)
-    return validate_mids(pd.DataFrame(
+    return pd.DataFrame(
         [{"ts": ts, "tenor_years": t, "mid_pct": m + shift} for ts, shift in snapshots for t, m in CURVE.items()]
-    ))
+    )
 
 
 def leg(years: int, rate: float, **kw):
@@ -35,47 +37,70 @@ def leg(years: int, rate: float, **kw):
     })
 
 
-def compare(stype: StructureType, *legs, curve=None) -> pd.Series:
+def run(stype: StructureType, *legs, mids=None, spread_mids=None, **changes) -> pd.Series:
     hit = build_hit(stype, list(legs), DV01)
     lf = legs_frame(legs, {l.leg_key: hit.structure_key for l in legs})
-    return compare_structures(structures_frame([hit]), leg_mids(lf, mids() if curve is None else curve)).iloc[0]
+    sf = structures_frame([hit]).assign(**changes)
+    curve = tick_mids(ticks() if mids is None else mids)
+    return add_sides(compare_structures(sf, lf, leg_mids(lf, curve), spread_mids=spread_mids), WIDTHS).iloc[0]
 
 
 @pytest.mark.parametrize(
-    "stype, legs, mid_level, edge",
+    "stype, legs, mid_level, edge, side, confidence",
     [
-        (StructureType.OUTRIGHT, [leg(10, 4.003)], 4.00, 0.3),
-        (StructureType.OUTRIGHT, [leg(10, 3.997)], 4.00, -0.3),
-        (StructureType.CURVE, [leg(2, 3.50), leg(10, 4.004)], 50.0, 0.4),
-        (StructureType.CURVE, [leg(2, 3.504), leg(10, 4.00)], 50.0, -0.4),
-        (StructureType.FLY, [leg(2, 3.50), leg(5, 3.702), leg(10, 4.00)], -10.0, 0.4),
+        (OUTRIGHT, [leg(10, 4.00025)], 4.00, 0.025, "pay", 1.0),    # at the offer
+        (OUTRIGHT, [leg(10, 3.99975)], 4.00, -0.025, "rec", 1.0),   # at the bid
+        (OUTRIGHT, [leg(10, 4.00015)], 4.00, 0.015, "pay", 0.6),
+        (OUTRIGHT, [leg(10, 4.0030)], 4.00, 0.3, "pay", 1.0),       # through the offer
+        (OUTRIGHT, [leg(10, 4.00010)], 4.00, 0.01, "unknown", 0.4),
+        (OUTRIGHT, [leg(10, 4.00)], 4.00, 0.0, "unknown", 0.0),
+        (CURVE_T, [leg(2, 3.50), leg(10, 4.0004)], 50.0, 0.04, "pay", 0.8),
+        (CURVE_T, [leg(2, 3.5005), leg(10, 4.00)], 50.0, -0.05, "rec", 1.0),
+        (FLY, [leg(2, 3.50), leg(5, 3.70025), leg(10, 4.00)], -10.0, 0.05, "pay", 0.5),
     ],
 )
-def test_edge_is_traded_minus_mid_in_level_convention(stype, legs, mid_level, edge) -> None:
-    row = compare(stype, *legs)
-    assert row["mid_status"] == "ok"
-    # quoted tenors differ from exact day counts by a fraction of a day
-    assert row["mid_level"] == pytest.approx(mid_level, abs=0.05)
-    assert row["edge_bp"] == pytest.approx(edge, abs=0.05)
-    assert row["mid_age_s"] == 30
+def test_side_and_confidence_scale_from_mid_to_the_bid_or_offer(stype, legs, mid_level, edge, side, confidence) -> None:
+    row = run(stype, *legs)
+    assert row["mid_status"] == "ok" and row["mid_method"] == "quoted"
+    assert row["mid_level"] == pytest.approx(mid_level)
+    assert row["edge_bp"] == pytest.approx(edge, abs=1e-9)
+    assert (row["side"], row["side_confidence"]) == (side, pytest.approx(confidence))
+    assert row["side_reason"] == ("near_mid" if side == "unknown" else "ok")
 
 
-def test_mid_uses_last_snapshot_at_or_before_execution_never_later() -> None:
-    curve = mids((TS - timedelta(minutes=4), 1.0), (TS, 0.0), (TS + timedelta(seconds=1), -1.0))
-    row = compare(StructureType.OUTRIGHT, leg(10, 4.0), curve=curve)
+def test_mid_is_the_last_tick_at_or_before_execution_never_later() -> None:
+    mids = ticks((TS - timedelta(seconds=40), 1.0), (TS, 0.0), (TS + timedelta(milliseconds=1), -1.0))
+    row = run(OUTRIGHT, leg(10, 4.0), mids=mids.sample(frac=1, random_state=1))
     assert row["mid_ts"] == TS
-    assert row["edge_bp"] == pytest.approx(0.0, abs=0.05)
+    assert row["edge_bp"] == pytest.approx(0.0)
 
 
-@pytest.mark.parametrize("offset", [timedelta(minutes=-6), timedelta(seconds=1)])
+def test_tenors_tick_independently() -> None:
+    mids = pd.DataFrame(
+        [(TS - timedelta(seconds=20), 2.0, 3.50), (TS - timedelta(seconds=5), 10.0, 4.00),
+         (TS - timedelta(seconds=50), 10.0, 3.00)],
+        columns=["ts", "tenor_years", "mid_pct"],
+    )
+    row = run(CURVE_T, leg(2, 3.50), leg(10, 4.0005), mids=mids)
+    assert row["mid_level"] == pytest.approx(50.0)
+    assert row["mid_age_s"] == 20  # the older of the two
+    assert row["side"] == "pay"
+
+
+def test_last_of_several_ticks_at_one_instant_stands() -> None:
+    row = run(OUTRIGHT, leg(10, 4.0), mids=ticks((TS, 0.5), (TS, 0.0)))
+    assert row["mid_level"] == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize("offset", [timedelta(seconds=-61), timedelta(seconds=1)])
 def test_old_or_future_only_mid_is_stale(offset) -> None:
-    row = compare(StructureType.OUTRIGHT, leg(10, 4.0), curve=mids((TS + offset, 0.0)))
-    assert row["mid_status"] == "stale_mid"
+    row = run(OUTRIGHT, leg(10, 4.01), mids=ticks((TS + offset, 0.0)))
+    assert (row["side"], row["side_reason"]) == ("unknown", "stale_mid")
     assert pd.isna(row["edge_bp"])
 
 
 @pytest.mark.parametrize(
-    "bad, status",
+    "bad, reason",
     [
         (leg(10, 4.0, upfront_type="UFRO", upfront_amount=1e5), "no_level"),
         (leg(10, 4.0, post_priced=True), "post_priced"),
@@ -85,25 +110,47 @@ def test_old_or_future_only_mid_is_stale(offset) -> None:
         (leg(1, 4.0), "outside_curve"),
     ],
 )
-def test_what_a_spot_par_curve_cannot_mark_says_why(bad, status) -> None:
-    row = compare(StructureType.OUTRIGHT, bad)
-    assert row["mid_status"] == status
-    assert pd.isna(row["edge_bp"]) and pd.isna(row["mid_level"])
+def test_what_a_spot_par_curve_cannot_mark_says_why(bad, reason) -> None:
+    row = run(OUTRIGHT, bad)
+    assert (row["side"], row["side_reason"], row["mid_status"]) == ("unknown", reason, reason)
+    assert pd.isna(row["edge_bp"]) and pd.isna(row["side_confidence"])
 
 
-def test_swap_spread_needs_a_treasury_mid() -> None:
-    row = compare(StructureType.SPREAD, leg(10, 4.0, package_spread=-39.4, package_spread_notation=4))
-    assert row["mid_status"] == "needs_treasury_mid"
+def test_rolled_end_date_uses_the_quote_not_an_interpolated_point() -> None:
+    for end in (date(2036, 7, 21), date(2036, 7, 26)):
+        assert run(OUTRIGHT, leg(10, 4.0, expiration_date=end))["mid_level"] == 4.0
+    assert run(OUTRIGHT, leg(30, 4.2, expiration_date=date(2056, 7, 26)))["mid_status"] == "ok"
 
 
-def test_holiday_adjusted_end_date_past_last_tenor_still_marks() -> None:
-    row = compare(StructureType.OUTRIGHT, leg(30, 4.2, expiration_date=date(2056, 7, 26)))
-    assert row["mid_status"] == "ok"
+def test_interpolated_mid_gives_an_edge_but_no_side() -> None:
+    row = run(OUTRIGHT, leg(7, 3.83))
+    assert row["mid_method"] == "interpolated"
+    assert row["edge_bp"] == pytest.approx(1.0, abs=0.05)
+    assert (row["side"], row["side_reason"]) == ("unknown", "interpolated_mid")
+    assert run(CURVE_T, leg(5, 3.70), leg(7, 3.83))["side_reason"] == "interpolated_mid"
 
 
-def test_one_unmarkable_leg_blocks_the_whole_structure() -> None:
-    row = compare(StructureType.CURVE, leg(10, 4.0), leg(40, 4.1))
-    assert row["mid_status"] == "outside_curve"
+def test_edges_that_are_weak_evidence_get_no_side() -> None:
+    assert run(OUTRIGHT, leg(10, 4.25))["side_reason"] == "off_market"
+    assert run(OUTRIGHT, leg(10, 4.001, package_legs=1))["side_reason"] == "package_leg"
+    # the package field sets the level within 0.5bp of the leg rates, which is wider than the bid/offer
+    conflict = run(CURVE_T, leg(2, 3.50), leg(10, 4.00), level=50.3)
+    assert conflict["edge_bp"] == pytest.approx(0.3) and conflict["leg_edge_bp"] == pytest.approx(0.0)
+    assert conflict["side_reason"] == "level_conflict"
+
+
+def test_headline_swap_spread_uses_spread_mids() -> None:
+    l = leg(10, 4.0, package_spread=-39.4, package_spread_notation=4, package_legs=1)
+    mids = tick_mids(
+        pd.DataFrame({"ts": [TS], "tenor_years": [10.0], "mid_bp": [-39.42]}), value="mid_bp"
+    )
+    hl = {"spread_kind": "hl", "spread_ref": "10y HL"}
+    row = run(StructureType.SPREAD, l, spread_mids=mids, **hl)
+    assert row["edge_bp"] == pytest.approx(0.02)
+    assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(0.8))
+    assert run(StructureType.SPREAD, l, **hl)["side_reason"] == "needs_treasury_mid"
+    mms = run(StructureType.SPREAD, l, spread_mids=mids, spread_kind="mms", spread_ref="10y MMS (Nov36)")
+    assert mms["side_reason"] == "needs_treasury_mid"
 
 
 @pytest.mark.parametrize(
@@ -114,36 +161,53 @@ def test_one_unmarkable_leg_blocks_the_whole_structure() -> None:
         (lambda d: d.assign(ts=d["ts"].dt.tz_localize(None)), "time zone"),
         (lambda d: d.assign(ts="2026-07-21T14:30:00"), "time zone"),
         (lambda d: d.assign(mid_pct=d["mid_pct"] / 100), "decimals"),
-        (lambda d: d.assign(mid_pct=d["mid_pct"] * 100), "basis points"),
+        (lambda d: d.assign(mid_pct=d["mid_pct"] * 100_000), "basis points or finer"),
         (lambda d: d.assign(mid_pct=float("inf")), "unreadable"),
-        (lambda d: pd.concat([d, d]), "twice"),
-        (lambda d: d.iloc[1:], "same tenors"),
+        (lambda d: d.assign(tenor_years=0), "positive"),
     ],
 )
 def test_bad_mids_are_refused(change, message) -> None:
-    good = mids((TS - timedelta(minutes=1), 0.0), (TS, 0.0))
     with pytest.raises(ValueError, match=message):
-        validate_mids(change(good))
+        tick_mids(change(ticks()))
 
 
-def test_compare_cli_round_trip_and_output_is_not_a_sides_file(tmp_path: Path) -> None:
-    store, l = tmp_path / "data", leg(10, 4.003)
-    hit = build_hit(StructureType.OUTRIGHT, [l], DV01)
+def test_bad_bid_offer_config_is_refused(tmp_path: Path) -> None:
+    good = dict(WIDTHS.width_bp)
+    with pytest.raises(ValueError, match="exactly"):
+        BidOffer({"outright": 0.05}, 0.5, 2.0)
+    with pytest.raises(ValueError, match="positive"):
+        BidOffer({**good, "fly": 0.0}, 0.5, 2.0)
+    with pytest.raises(ValueError, match="min_confidence"):
+        BidOffer(good, 0.0, 2.0)
+    path = tmp_path / "w.yaml"
+    path.write_text("min_confidence: 0.5\n")
+    with pytest.raises(ValueError, match="expected width_bp"):
+        BidOffer.from_yaml(path)
+
+
+def test_compare_cli_feeds_the_brief(tmp_path: Path) -> None:
+    store, l = tmp_path / "data", leg(10, 4.0002, dv01=300_000.0)
+    hit = build_hit(OUTRIGHT, [l], DV01)
     for table, df in (("legs", legs_frame([l], {l.leg_key: hit.structure_key})), ("structures", structures_frame([hit]))):
         write_partitions(store, table, df, [TS.date()], df["execution_ts"].map(partition_date))
-    mids_path, out = tmp_path / "mids.csv", tmp_path / "out.csv"
-    mids().to_csv(mids_path, index=False)
-    assert len(load_mids(mids_path)) == len(CURVE)
-    args = ["compare", "--store", str(store), "--mids", str(mids_path), "-o", str(out), "--date"]
+    mids_dir, out = tmp_path / "ticks", tmp_path / "sides.parquet"
+    mids_dir.mkdir()
+    ticks((TS - timedelta(seconds=30), 1.0)).to_parquet(mids_dir / "a.parquet", index=False)
+    ticks((TS - timedelta(seconds=3), 0.0)).to_parquet(mids_dir / "b.parquet", index=False)
+    args = ["compare", "--store", str(store), "--mids", str(mids_dir), "-o", str(out), "--date"]
     result = CliRunner().invoke(app, [*args, "2026-07-21"])
     assert result.exit_code == 0, result.output
-    assert "Compared 1 of 1" in result.output
-    assert pd.read_csv(out).loc[0, "edge_bp"] == pytest.approx(0.3, abs=0.05)
-    with pytest.raises(ValueError, match="side"):
-        load_sides(out)
+    assert "Assigned a side to 1 of 1" in result.output
+    brief = CliRunner().invoke(app, ["brief", "--date", "2026-07-21", "--store", str(store), "--sides", str(out)])
+    assert brief.exit_code == 0, brief.output
+    assert "| Paid | +0.020bp |" in brief.output
     assert CliRunner().invoke(app, [*args, "2026-07-20"]).exit_code == 1  # no partition
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(FileNotFoundError):
+        load_mids(tmp_path / "empty")
 
 
-def test_empty_day_compares_to_an_empty_table() -> None:
-    out = compare_structures(structures_frame([]), leg_mids(legs_frame([], {}), mids()))
-    assert out.empty and "edge_bp" in out.columns
+def test_empty_day_gives_an_empty_table() -> None:
+    legs = legs_frame([], {})
+    out = add_sides(compare_structures(structures_frame([]), legs, leg_mids(legs, tick_mids(ticks()))), WIDTHS)
+    assert out.empty and {"side", "edge_bp"} <= set(out.columns)

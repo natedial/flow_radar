@@ -114,20 +114,25 @@ flow-radar brief --date 2026-12-11 --sides sides.parquet -o brief.md
 - **Client Flow Patterns:** flags `West Coast` (repeat-coupon clips) and `Pod Shop` (staggered forward-space curves/flies) with multi-day cumulative DV01, intraday recent-window clip counts, and net bias when `--sides` is supplied.
 - **Optional `--sides` schema:** `structure_key`, `side` (`"pay"` / `"rec"` / `"unknown"`), and optional `mid_level`, `edge_bp`, `side_confidence`. Sign convention: `+` = paid fixed / steepener / paid belly; `-` = received fixed / flattener / received belly, decomposed onto constituent legs so total duration is conserved across sectors.
 
-## Comparing with mids (`flow-radar compare`)
+## Inferring side from mids (`flow-radar compare`)
 
-Puts each structure's traded level next to the mid live when it executed, as the evidence for a direction call:
+Puts each structure's traded level next to the mid live when it executed, and infers a side from how close it traded to the bid or the offer:
 
 ```bash
-flow-radar compare --date 2026-12-11 --mids mids.csv -o comparison.parquet
+flow-radar compare --date 2026-12-11 --mids ticks/ --spread-mids spreads.parquet -o sides.parquet
+flow-radar brief --date 2026-12-11 --sides sides.parquet
 ```
 
-- **`--mids` schema** (`.csv` or `.parquet`): one row per snapshot and tenor, with `ts` (time zone required), `tenor_years` and `mid_pct` (par SOFR swap mid in percent). Every snapshot must quote the same tenors.
-- **Lookup:** each leg takes the last snapshot at or before its `execution_ts`, never a later one, and no older than `--max-age` (300 seconds). Mids are interpolated linearly by maturity.
-- **`edge_bp`** = traded level − mid level, in `level_convention`. Positive means an outright above mid, a curve steeper than mid, or a fly with its belly above mid.
-- **`mid_status`** is `ok`, or why there is no edge: `no_level`, `needs_treasury_mid` (swap spreads), `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`.
-- **No side.** The output has no `side` column, so `brief --sides` rejects it until a direction rule adds one.
-- An outright with an off-market coupon and no reported upfront shows a large edge that says nothing about direction.
+- **`--mids`:** a `.parquet` or `.csv` file, or a directory of `.parquet` files. One row per tick: `ts` (time zone required), `tenor_years`, `mid_pct` (par SOFR swap mid in percent; carry at least 5 decimals, 0.001bp). Tenors may tick independently.
+- **`--spread-mids`** (optional): the same with `mid_bp`, signed as in the store, for headline swap spreads. Matched-maturity, invoice and box spreads stay `needs_treasury_mid`.
+- **Lookup:** each leg takes its tenor's last tick at or before its `execution_ts`, never a later one, and no older than `--max-age` (60 seconds). A swap within 5 days of a quoted tenor uses that quote; anything else is interpolated.
+- **`edge_bp`** = traded level − mid level, in `level_convention`. Positive means above mid, steeper than mid, or belly above mid, and reads as `pay`; negative as `rec`.
+- **`side_confidence`** = `edge_bp` as a share of half the standard bid/offer: 0 at mid, 1 at or beyond the bid or offer. Below `min_confidence` the side is `unknown`. Widths are in [`config/bid_offer.yaml`](config/bid_offer.yaml).
+- **`side_reason`** says why a side is `unknown`:
+  - no usable mid or level: `no_level`, `needs_treasury_mid`, `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`;
+  - an edge that is weak evidence: `near_mid`, `off_market`, `interpolated_mid`, `package_leg` (an outright reported as part of a package), `level_conflict` (package price and leg rates disagree).
+
+The side is an inference about who crossed the spread. It goes to the output file only, never into the store.
 
 ## DV01 and the meaningful flag
 
@@ -135,7 +140,7 @@ flow-radar compare --date 2026-12-11 --mids mids.csv -o comparison.parquet
 
 ## What this tool does not do
 
-- Infer paid or received. The public file carries no side.
+- Report paid or received as fact. The public file carries no side, and the store never does; `flow-radar compare` infers one from your mids, into a separate file.
 - Classify sectors, principal components or pressure, or roll risk up.
 - Convert upfront trades to a par-equivalent rate. The coupon and cash amount are stored for a downstream service to convert.
 - Count unwinds as flow.
