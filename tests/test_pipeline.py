@@ -247,3 +247,14 @@ def test_build_window_writes_a_manifest_per_rewritten_date(tmp_path: Path, fixtu
         manifest = json.loads((store / "manifest" / f"date={day}.json").read_text())
         assert manifest["date"] == day
         assert manifest["meaningful_cutoff_usd"] == 200_000
+
+
+def test_bad_cli_input_is_a_usage_error_not_a_traceback() -> None:
+    for args in (
+        ["run", "--date", "2026-13-01"],
+        ["manifest", "--date", "yesterday"],
+        ["run", "--date", "2026-07-22", "--lookback", "0"],
+    ):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 2, (args, result.output)
+        assert isinstance(result.exception, SystemExit)

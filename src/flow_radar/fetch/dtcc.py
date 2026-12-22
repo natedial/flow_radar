@@ -44,6 +44,8 @@ def window_days(day: date, lookback: int) -> list[date]:
     DTCC publishes a file for every calendar day, weekends included, and a
     weekend file can carry Friday trades and amendments.
     """
+    if lookback < 1:
+        raise ValueError(f"lookback must be at least 1 weekday, got {lookback}")
     start = business_days_ending(day, lookback)[0]
     return [start + timedelta(days=i) for i in range((day - start).days + 1)]
 

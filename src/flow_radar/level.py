@@ -100,7 +100,7 @@ def _agrees(candidate: Optional[float], leg_level: float) -> bool:
     return candidate is not None and abs(abs(candidate) - abs(leg_level)) <= AGREEMENT_BAND_BP
 
 
-def _leg_level_bp(structure_type: StructureType, rates: Sequence[float]) -> float:
+def leg_level_bp(structure_type: StructureType, rates: Sequence[float]) -> float:
     if structure_type is StructureType.CURVE:
         short, long = rates
         return (long - short) * 100
@@ -155,7 +155,7 @@ def source_level(structure_type: StructureType, legs: Sequence[SwapLeg]) -> Leve
     if any(r is None for r in rates):
         return LevelResult(None, LevelSource.UNRECOVERED, raw, None)
 
-    leg_level = _leg_level_bp(structure_type, rates)  # type: ignore[arg-type]
+    leg_level = leg_level_bp(structure_type, rates)  # type: ignore[arg-type]
     candidate, source = package_candidate_bp(legs)
     if not _agrees(candidate, leg_level):
         percent = _percent_spread_bp(legs)

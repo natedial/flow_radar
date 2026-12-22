@@ -267,3 +267,13 @@ def test_non_vanilla_rejects_and_vanilla_exceptions() -> None:
     assert kept.embedded_option_type == "MDET"
     assert kept.prime_brokerage is True
     assert kept.post_priced is True
+
+
+def test_non_finite_numbers_read_as_missing() -> None:
+    from flow_radar.normalize import _parse_float, _parse_notation
+
+    for bad in ("inf", "-Infinity", "1e999", "+nan", float("inf"), float("nan")):
+        assert _parse_float(bad) is None
+        assert _parse_notation(bad) is None
+    assert _parse_float("1,000,000+") == 1_000_000.0
+    assert _parse_notation("3") == 3

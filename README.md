@@ -114,6 +114,21 @@ flow-radar brief --date 2026-12-11 --sides sides.parquet -o brief.md
 - **Client Flow Patterns:** flags `West Coast` (repeat-coupon clips) and `Pod Shop` (staggered forward-space curves/flies) with multi-day cumulative DV01, intraday recent-window clip counts, and net bias when `--sides` is supplied.
 - **Optional `--sides` schema:** `structure_key`, `side` (`"pay"` / `"rec"` / `"unknown"`), and optional `mid_level`, `edge_bp`, `side_confidence`. Sign convention: `+` = paid fixed / steepener / paid belly; `-` = received fixed / flattener / received belly, decomposed onto constituent legs so total duration is conserved across sectors.
 
+## Comparing with mids (`flow-radar compare`)
+
+Puts each structure's traded level next to the mid live when it executed, as the evidence for a direction call:
+
+```bash
+flow-radar compare --date 2026-12-11 --mids mids.csv -o comparison.parquet
+```
+
+- **`--mids` schema** (`.csv` or `.parquet`): one row per snapshot and tenor, with `ts` (time zone required), `tenor_years` and `mid_pct` (par SOFR swap mid in percent). Every snapshot must quote the same tenors.
+- **Lookup:** each leg takes the last snapshot at or before its `execution_ts`, never a later one, and no older than `--max-age` (300 seconds). Mids are interpolated linearly by maturity.
+- **`edge_bp`** = traded level − mid level, in `level_convention`. Positive means an outright above mid, a curve steeper than mid, or a fly with its belly above mid.
+- **`mid_status`** is `ok`, or why there is no edge: `no_level`, `needs_treasury_mid` (swap spreads), `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`.
+- **No side.** The output has no `side` column, so `brief --sides` rejects it until a direction rule adds one.
+- An outright with an off-market coupon and no reported upfront shows a large edge that says nothing about direction.
+
 ## DV01 and the meaningful flag
 
 [`config/dv01_static.yaml`](config/dv01_static.yaml) holds DV01 in USD per bp per 1mm notional by maturity, interpolated linearly for any maturity. A forward start uses DV01(start + tenor) − DV01(start). `meaningful` is true when a structure's DV01 is at least `meaningful_cutoff_usd` ($200,000/bp).
