@@ -1,0 +1,13 @@
+# Standard distance from mid to the bid or the offer (one side, not the full width),
+# in bp of the structure's level (curve = long-short; fly = 2*belly-wings).
+mid_to_side_bp:
+  outright: 0.05
+  spread: 0.05   # swap vs. Treasury
+  curve: 0.10
+  fly: 0.20      # assumption: scaled from outright and curve by leg weights (1, 1+1, 1+2+1)
+
+# side_confidence runs from 0 at mid to 1 at the bid or the offer. Below this, side is "unknown".
+min_confidence: 0.5
+
+# An edge larger than this is an off-market coupon or a bad mid, not an aggressive trade.
+off_market_bp: 2.0

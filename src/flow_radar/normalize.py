@@ -216,14 +216,15 @@ def _parse_float(value: Any) -> Optional[float]:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return None if isinstance(value, float) and math.isnan(value) else float(value)
+        return float(value) if math.isfinite(value) else None
     text = str(value).strip().replace(",", "").rstrip("+")
     if not text or text.upper() in {"NAN", "NA", "N/A", "NULL"}:
         return None
     try:
-        return float(text)
+        num = float(text)
     except ValueError:
         return None
+    return num if math.isfinite(num) else None  # "inf" and "1e999" are not quantities
 
 
 def _parse_notation(value: Any) -> Optional[int]:

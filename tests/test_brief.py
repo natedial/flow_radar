@@ -172,7 +172,7 @@ def test_daily_brief_net_mode_decomposes_structures_into_sectors(tmp_path: Path)
     assert "Steepener" in md
     assert "Paid belly" in md
     assert "| 10:30 | Curve | `2s10s" in md
-    assert "Steep | +0.15bp" in md
+    assert "Steep | +0.150bp" in md
 
 
 def test_intraday_brief_windowing_and_cli(tmp_path: Path) -> None:
