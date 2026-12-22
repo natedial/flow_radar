@@ -1,6 +1,6 @@
-# Standard bid/offer, in bp of the structure's level (curve = long-short; fly = 2*belly-wings).
-# Half of it is the distance from mid to the bid or the offer.
-width_bp:
+# Standard distance from mid to the bid or the offer (one side, not the full width),
+# in bp of the structure's level (curve = long-short; fly = 2*belly-wings).
+mid_to_side_bp:
   outright: 0.05
   spread: 0.05   # swap vs. Treasury
   curve: 0.10

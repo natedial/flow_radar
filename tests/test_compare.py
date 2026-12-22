@@ -48,15 +48,15 @@ def run(stype: StructureType, *legs, mids=None, spread_mids=None, **changes) -> 
 @pytest.mark.parametrize(
     "stype, legs, mid_level, edge, side, confidence",
     [
-        (OUTRIGHT, [leg(10, 4.00025)], 4.00, 0.025, "pay", 1.0),    # at the offer
-        (OUTRIGHT, [leg(10, 3.99975)], 4.00, -0.025, "rec", 1.0),   # at the bid
-        (OUTRIGHT, [leg(10, 4.00015)], 4.00, 0.015, "pay", 0.6),
+        (OUTRIGHT, [leg(10, 4.0005)], 4.00, 0.05, "pay", 1.0),    # at the offer
+        (OUTRIGHT, [leg(10, 3.9995)], 4.00, -0.05, "rec", 1.0),   # at the bid
+        (OUTRIGHT, [leg(10, 4.0003)], 4.00, 0.03, "pay", 0.6),
         (OUTRIGHT, [leg(10, 4.0030)], 4.00, 0.3, "pay", 1.0),       # through the offer
-        (OUTRIGHT, [leg(10, 4.00010)], 4.00, 0.01, "unknown", 0.4),
+        (OUTRIGHT, [leg(10, 4.0002)], 4.00, 0.02, "unknown", 0.4),
         (OUTRIGHT, [leg(10, 4.00)], 4.00, 0.0, "unknown", 0.0),
-        (CURVE_T, [leg(2, 3.50), leg(10, 4.0004)], 50.0, 0.04, "pay", 0.8),
-        (CURVE_T, [leg(2, 3.5005), leg(10, 4.00)], 50.0, -0.05, "rec", 1.0),
-        (FLY, [leg(2, 3.50), leg(5, 3.70025), leg(10, 4.00)], -10.0, 0.05, "pay", 0.5),
+        (CURVE_T, [leg(2, 3.50), leg(10, 4.0008)], 50.0, 0.08, "pay", 0.8),
+        (CURVE_T, [leg(2, 3.501), leg(10, 4.00)], 50.0, -0.1, "rec", 1.0),
+        (FLY, [leg(2, 3.50), leg(5, 3.7005), leg(10, 4.00)], -10.0, 0.1, "pay", 0.5),
     ],
 )
 def test_side_and_confidence_scale_from_mid_to_the_bid_or_offer(stype, legs, mid_level, edge, side, confidence) -> None:
@@ -142,11 +142,11 @@ def test_edges_that_are_weak_evidence_get_no_side() -> None:
 def test_headline_swap_spread_uses_spread_mids() -> None:
     l = leg(10, 4.0, package_spread=-39.4, package_spread_notation=4, package_legs=1)
     mids = tick_mids(
-        pd.DataFrame({"ts": [TS], "tenor_years": [10.0], "mid_bp": [-39.42]}), value="mid_bp"
+        pd.DataFrame({"ts": [TS], "tenor_years": [10.0], "mid_bp": [-39.44]}), value="mid_bp"
     )
     hl = {"spread_kind": "hl", "spread_ref": "10y HL"}
     row = run(StructureType.SPREAD, l, spread_mids=mids, **hl)
-    assert row["edge_bp"] == pytest.approx(0.02)
+    assert row["edge_bp"] == pytest.approx(0.04)
     assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(0.8))
     assert run(StructureType.SPREAD, l, **hl)["side_reason"] == "needs_treasury_mid"
     mms = run(StructureType.SPREAD, l, spread_mids=mids, spread_kind="mms", spread_ref="10y MMS (Nov36)")
@@ -172,7 +172,7 @@ def test_bad_mids_are_refused(change, message) -> None:
 
 
 def test_bad_bid_offer_config_is_refused(tmp_path: Path) -> None:
-    good = dict(WIDTHS.width_bp)
+    good = dict(WIDTHS.mid_to_side_bp)
     with pytest.raises(ValueError, match="exactly"):
         BidOffer({"outright": 0.05}, 0.5, 2.0)
     with pytest.raises(ValueError, match="positive"):
@@ -181,12 +181,12 @@ def test_bad_bid_offer_config_is_refused(tmp_path: Path) -> None:
         BidOffer(good, 0.0, 2.0)
     path = tmp_path / "w.yaml"
     path.write_text("min_confidence: 0.5\n")
-    with pytest.raises(ValueError, match="expected width_bp"):
+    with pytest.raises(ValueError, match="expected mid_to_side_bp"):
         BidOffer.from_yaml(path)
 
 
 def test_compare_cli_feeds_the_brief(tmp_path: Path) -> None:
-    store, l = tmp_path / "data", leg(10, 4.0002, dv01=300_000.0)
+    store, l = tmp_path / "data", leg(10, 4.0004, dv01=300_000.0)
     hit = build_hit(OUTRIGHT, [l], DV01)
     for table, df in (("legs", legs_frame([l], {l.leg_key: hit.structure_key})), ("structures", structures_frame([hit]))):
         write_partitions(store, table, df, [TS.date()], df["execution_ts"].map(partition_date))
@@ -200,7 +200,7 @@ def test_compare_cli_feeds_the_brief(tmp_path: Path) -> None:
     assert "Assigned a side to 1 of 1" in result.output
     brief = CliRunner().invoke(app, ["brief", "--date", "2026-07-21", "--store", str(store), "--sides", str(out)])
     assert brief.exit_code == 0, brief.output
-    assert "| Paid | +0.020bp |" in brief.output
+    assert "| Paid | +0.040bp |" in brief.output
     assert CliRunner().invoke(app, [*args, "2026-07-20"]).exit_code == 1  # no partition
     (tmp_path / "empty").mkdir()
     with pytest.raises(FileNotFoundError):
@@ -211,3 +211,20 @@ def test_empty_day_gives_an_empty_table() -> None:
     legs = legs_frame([], {})
     out = add_sides(compare_structures(structures_frame([]), legs, leg_mids(legs, tick_mids(ticks()))), WIDTHS)
     assert out.empty and {"side", "edge_bp"} <= set(out.columns)
+
+
+def test_shipped_distances_are_mid_to_one_side() -> None:
+    assert dict(WIDTHS.mid_to_side_bp) == {"outright": 0.05, "spread": 0.05, "curve": 0.10, "fly": 0.20}
+
+
+def test_a_pricing_service_can_supply_leg_mids_directly() -> None:
+    legs = [leg(5, 3.70), leg(7, 3.8308)]
+    hit = build_hit(CURVE_T, legs, DV01)
+    supplied = pd.DataFrame(
+        {"leg_key": ["L5", "L7"], "mid_pct": [3.70, 3.83], "mid_ts": [TS, TS],
+         "mid_method": ["quoted"] * 2, "mid_status": ["ok"] * 2}
+    )
+    lf = legs_frame(legs, {l.leg_key: hit.structure_key for l in legs})
+    row = add_sides(compare_structures(structures_frame([hit]), lf, supplied), WIDTHS).iloc[0]
+    assert row["edge_bp"] == pytest.approx(0.08)
+    assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(0.8))

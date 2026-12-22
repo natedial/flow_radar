@@ -125,9 +125,10 @@ flow-radar brief --date 2026-12-11 --sides sides.parquet
 
 - **`--mids`:** a `.parquet` or `.csv` file, or a directory of `.parquet` files. One row per tick: `ts` (time zone required), `tenor_years`, `mid_pct` (par SOFR swap mid in percent; carry at least 5 decimals, 0.001bp). Tenors may tick independently.
 - **`--spread-mids`** (optional): the same with `mid_bp`, signed as in the store, for headline swap spreads. Matched-maturity, invoice and box spreads stay `needs_treasury_mid`.
+- **Another mid source:** `compare.tick_mids(df)` takes the same columns as a DataFrame, and `compare_structures` takes any table shaped like the output of `leg_mids` (one mid per leg), so an API client can replace either without touching the comparison or the side rule.
 - **Lookup:** each leg takes its tenor's last tick at or before its `execution_ts`, never a later one, and no older than `--max-age` (60 seconds). A swap within 5 days of a quoted tenor uses that quote; anything else is interpolated.
 - **`edge_bp`** = traded level − mid level, in `level_convention`. Positive means above mid, steeper than mid, or belly above mid, and reads as `pay`; negative as `rec`.
-- **`side_confidence`** = `edge_bp` as a share of half the standard bid/offer: 0 at mid, 1 at or beyond the bid or offer. Below `min_confidence` the side is `unknown`. Widths are in [`config/bid_offer.yaml`](config/bid_offer.yaml).
+- **`side_confidence`** = `edge_bp` as a share of the standard distance from mid to the bid or offer: 0 at mid, 1 at or beyond either. Below `min_confidence` the side is `unknown`. The distances (outright and spread 0.05bp, curve 0.1bp, fly 0.2bp) are in [`config/bid_offer.yaml`](config/bid_offer.yaml).
 - **`side_reason`** says why a side is `unknown`:
   - no usable mid or level: `no_level`, `needs_treasury_mid`, `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`;
   - an edge that is weak evidence: `near_mid`, `off_market`, `interpolated_mid`, `package_leg` (an outright reported as part of a package), `level_conflict` (package price and leg rates disagree).
