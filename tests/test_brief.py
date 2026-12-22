@@ -245,3 +245,16 @@ def test_history_average_uses_prior_business_days(tmp_path: Path) -> None:
     assert avg_d22 == pytest.approx(avg_d21)
     assert len(prior_d21) == 1
     assert len(prior_d22) == 2
+
+
+def test_average_label_says_when_history_days_are_missing(tmp_path: Path) -> None:
+    import shutil
+
+    store, _ = _sample_store(tmp_path)
+    for table in ("legs", "structures"):
+        shutil.copytree(store / table / f"date={D21.isoformat()}", store / table / "date=2026-07-20")
+    assert "vs 1 of 5d avg" in build_daily_brief(store, D21, cutoff=200_000.0)
+    assert "| vs 1 of 5d Avg |" in build_daily_brief(store, D21, cutoff=200_000.0)
+    assert "vs 1d avg" in build_daily_brief(store, D21, cutoff=200_000.0, history_days=1)
+    intraday = build_intraday_brief(store, D21, as_of=time(12, 0), window_minutes=120, cutoff=200_000.0)
+    assert "vs 1 of 5d 12:00" in intraday

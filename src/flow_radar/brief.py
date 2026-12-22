@@ -159,6 +159,11 @@ def _fmt_vs(cur: float, avg: float) -> str:
     return f"{(cur / avg - 1.0) * 100.0:+.0f}%"
 
 
+def _fmt_history(found: int, asked: int) -> str:
+    """How many days an average covers: '5d', or '3 of 5d' when the store is missing some."""
+    return f"{asked}d" if found == asked else f"{found} of {asked}d"
+
+
 def _fmt_window_label(window_minutes: int) -> str:
     if window_minutes % 60 == 0:
         return f"{window_minutes // 60}h"
@@ -511,6 +516,7 @@ def build_daily_brief(
     prep = _prepare_day(legs_raw, structs_raw, sides)
     sec = _sector_stats(prep.legs)
     avg_sec, avg_tot_clean, _, prior_days = _history_sector_averages(store_root, day, history_days)
+    hist_label = _fmt_history(len(prior_days), max(1, history_days))
 
     tot_clean = sum(sec[s]["clean"] for s in SECTORS)
     tot_gross = sum(sec[s]["gross"] for s in SECTORS)
@@ -528,7 +534,7 @@ def build_daily_brief(
         cov_str = _fmt_pct(tot_tagged, tot_clean)
         net_dir = "Balanced" if abs(tot_net) < _BALANCED_NET_SHARE * max(tot_tagged, 1.0) else ("Net Paid" if tot_net > 0 else "Net Received")
         lines.append(
-            f"> **Clean Risk:** {_fmt_dv01_m(tot_clean)}/bp ({_fmt_vs(tot_clean, avg_tot_clean)} vs {history_days}d avg {_fmt_dv01_m(avg_tot_clean)}) "
+            f"> **Clean Risk:** {_fmt_dv01_m(tot_clean)}/bp ({_fmt_vs(tot_clean, avg_tot_clean)} vs {hist_label} avg {_fmt_dv01_m(avg_tot_clean)}) "
             f"| **Gross:** {_fmt_dv01_m(tot_gross)}/bp | **Mode:** Net (Cov {cov_str})"
         )
         lines.append(
@@ -536,14 +542,14 @@ def build_daily_brief(
         )
     else:
         lines.append(
-            f"> **Clean Risk:** {_fmt_dv01_m(tot_clean)}/bp ({_fmt_vs(tot_clean, avg_tot_clean)} vs {history_days}d avg {_fmt_dv01_m(avg_tot_clean)}) "
+            f"> **Clean Risk:** {_fmt_dv01_m(tot_clean)}/bp ({_fmt_vs(tot_clean, avg_tot_clean)} vs {hist_label} avg {_fmt_dv01_m(avg_tot_clean)}) "
             f"| **Gross:** {_fmt_dv01_m(tot_gross)}/bp | **Mode:** Gross-only (no side feed)"
         )
 
     # 1. Sector table
     lines.extend(["", "### 1. Risk by Sector (Clean Flow, ex-Rolls/Switches)"])
     if net_mode:
-        lines.append("| Sector | Net DV01 | Paid | Rec | Clean Gross | vs 5d | Net % | Cov % |")
+        lines.append(f"| Sector | Net DV01 | Paid | Rec | Clean Gross | vs {hist_label} | Net % | Cov % |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
         for s in SECTORS:
             st = sec[s]
@@ -560,7 +566,7 @@ def build_daily_brief(
             f"| **{_fmt_pct(tot_tagged, tot_clean)}** |"
         )
     else:
-        lines.append("| Sector | Clean DV01 | vs 5d Avg | Share | Swap Spreads | Rolls | Legs |")
+        lines.append(f"| Sector | Clean DV01 | vs {hist_label} Avg | Share | Swap Spreads | Rolls | Legs |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|")
         for s in SECTORS:
             st = sec[s]
@@ -753,6 +759,7 @@ def build_intraday_brief(
     _, avg_pace_clean, avg_full_day, prior_days = _history_sector_averages(
         store_root, day, history_days, as_of_hour=as_of_hour
     )
+    hist_label = _fmt_history(len(prior_days), max(1, history_days))
 
     sess_clean = sum(sess_sec[s]["clean"] for s in SECTORS)
     win_clean = sum(win_sec[s]["clean"] for s in SECTORS)
@@ -762,7 +769,7 @@ def build_intraday_brief(
 
     lines = [f"# USD SOFR Intraday Flow | {day.isoformat()} — As of {as_of_str} ET (Last {win_label}: {win_range_str})"]
     lines.append(
-        f"> **Session Clean:** {_fmt_dv01_m(sess_clean)}/bp ({_fmt_vs(sess_clean, avg_pace_clean)} vs {history_days}d {as_of_str} pace {_fmt_dv01_m(avg_pace_clean)} "
+        f"> **Session Clean:** {_fmt_dv01_m(sess_clean)}/bp ({_fmt_vs(sess_clean, avg_pace_clean)} vs {hist_label} {as_of_str} pace {_fmt_dv01_m(avg_pace_clean)} "
         f"| {_fmt_pct(sess_clean, avg_full_day)} of full-day avg) | **Last {win_label}:** {_fmt_dv01_m(win_clean)}/bp"
     )
     if net_mode:
