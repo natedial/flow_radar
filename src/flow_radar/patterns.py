@@ -1,11 +1,14 @@
 """Client-behavior pattern recognition for spotting growing pockets of dealer imbalance.
 
 Two initial detectors (extensible to additional behaviors):
-1. ``west_coast`` — Repeat-coupon institutional outright clips (>=1y) on the exact
-   same (effective_date, expiration_date, fixed_rate_pct) across multiple
-   timestamps, excluding standard quarter-point IMM MAC swaps and swap spreads.
-   Typically linked to swaption delta/re-strikes building dealer inventory in
-   one specific maturity/coupon.
+1. ``west_coast`` — Repeat-coupon institutional standalone outright clips (>=1y)
+   on the exact same (effective_date, expiration_date, fixed_rate_pct) across
+   separated execution waves, excluding standard quarter-point IMM MAC swaps,
+   package legs, confirmed/candidate swap spreads, and same-day ETRM rebooks.
+   Uses a hybrid wave bar: >= 2 separated waves when off-market UFRO upfronts
+   repeat with distinct amounts, or >= 3 separated waves for par-rate (no-UFRO)
+   prints. Typically linked to swaption delta/re-strikes building dealer
+   inventory in one specific maturity/coupon.
 2. ``pod_shop`` — Staggered forward-vs-forward curve spreads and flies where all
    legs start >= 1y forward and carry distinct forward starts (e.g. 3y2y/5y5y,
    2y1y/5y5y, 5y5y/10y10y, 10y10y/20y20y, 6y2y/8y2y/10y2y Fly).
@@ -27,9 +30,10 @@ NEW_YORK = ZoneInfo("America/New_York")
 # West Coast (repeat-coupon swaption clips)
 WC_MIN_TENOR_YEARS = 1.0
 WC_MIN_CLIP_DV01 = 100_000.0
-WC_MIN_LARGE_CLIPS = 2
-WC_MIN_TIMESTAMPS = 2
 WC_MIN_TOTAL_DV01 = 300_000.0
+WC_WAVE_GAP_SECONDS = 300  # prints within 5m belong to one execution/allocation burst
+WC_MIN_UFRO_WAVES = 2      # off-market UFRO coupon with distinct upfronts
+WC_MIN_PAR_WAVES = 3       # par-rate (no-UFRO) prints require stronger repeat evidence
 
 # Pod Shop (staggered forward-vs-forward structures)
 POD_MIN_FWD_YEARS = 0.9
@@ -119,31 +123,71 @@ def _as_date(val: Any) -> date:
     return val
 
 
+def _eligible_west_coast_legs(
+    legs_raw: pd.DataFrame,
+    structures_raw: pd.DataFrame,
+) -> pd.DataFrame:
+    """Return active, standalone, non-spread, non-candidate, non-same-day-ETRM outright legs (>=1y)."""
+    if legs_raw is None or structures_raw is None or legs_raw.empty or structures_raw.empty:
+        return pd.DataFrame()
+    al = _counted_legs(legs_raw)
+    if al.empty:
+        return pd.DataFrame()
+    rk, swk = roll_keys(al), switch_keys(al)
+    st = structures_raw[structures_raw["status"] == "active"]
+    ss_mask = st["swap_spread"].fillna(False).astype(bool) if "swap_spread" in st.columns else False
+    cand_mask = (
+        st["spread_kind"].fillna("").astype(str).str.startswith("candidate_")
+        if "spread_kind" in st.columns
+        else False
+    )
+    out_sk = set(
+        st.loc[
+            (st["structure_type"] == "outright")
+            & (~st["structure_key"].isin(rk | swk))
+            & (~ss_mask)
+            & (~cand_mask),
+            "structure_key",
+        ]
+    )
+    if not out_sk:
+        return pd.DataFrame()
+
+    mask = al["structure_key"].isin(out_sk) & (al["tenor_years"] >= WC_MIN_TENOR_YEARS)
+    if "package_indicator" in al.columns:
+        mask = mask & (~al["package_indicator"].fillna(False).astype(bool))
+    ol = al[mask].copy()
+    if ol.empty:
+        return ol
+
+    et = pd.to_datetime(ol["execution_ts"], utc=True).dt.tz_convert(NEW_YORK)
+    ol["et"] = et
+    if "terminated_ts" in ol.columns and "termination_event" in ol.columns:
+        term_ts = pd.to_datetime(ol["terminated_ts"], utc=True, errors="coerce")
+        same_day_etrm = (
+            (ol["termination_event"].fillna("") == "ETRM")
+            & term_ts.notna()
+            & (term_ts.dt.tz_convert(NEW_YORK).dt.normalize() == et.dt.normalize())
+        )
+        ol = ol[~same_day_etrm]
+    if ol.empty:
+        return ol
+
+    ol["ny_hour"] = ol["et"].dt.hour + ol["et"].dt.minute / 60.0 + ol["et"].dt.second / 3600.0
+    ol["rate_r"] = ol["fixed_rate_pct"].round(5)
+    return ol
+
+
 def _extract_west_coast_history(
     prior_days: list[tuple[pd.DataFrame, pd.DataFrame]],
 ) -> dict[tuple[date, date, float], tuple[float, int]]:
-    """Map (eff, exp, rate_r) -> (prior_dv01, prior_days_count) for clean non-MAC outrights."""
+    """Map (eff, exp, rate_r) -> (prior_dv01, prior_days_count) for eligible non-MAC outrights."""
     totals: dict[tuple[date, date, float], float] = {}
     day_counts: dict[tuple[date, date, float], int] = {}
     for l_raw, s_raw in prior_days:
-        if l_raw is None or s_raw is None or l_raw.empty or s_raw.empty:
-            continue
-        al = _counted_legs(l_raw)
-        if al.empty:
-            continue
-        rk, swk = roll_keys(al), switch_keys(al)
-        st = s_raw[s_raw["status"] == "active"]
-        ss_mask = st["swap_spread"].fillna(False).astype(bool) if "swap_spread" in st.columns else False
-        out_sk = set(
-            st.loc[
-                (st["structure_type"] == "outright") & (~st["structure_key"].isin(rk | swk)) & (~ss_mask),
-                "structure_key",
-            ]
-        )
-        ol = al[al["structure_key"].isin(out_sk) & (al["tenor_years"] >= WC_MIN_TENOR_YEARS)].copy()
+        ol = _eligible_west_coast_legs(l_raw, s_raw)
         if ol.empty:
             continue
-        ol["rate_r"] = ol["fixed_rate_pct"].round(5)
         for (eff, exp, rate_r), grp in ol.groupby(["effective_date", "expiration_date", "rate_r"]):
             eff_d, exp_d, r_f = _as_date(eff), _as_date(exp), float(rate_r)
             if is_standard_mac_imm(eff_d, exp_d, r_f):
@@ -201,33 +245,15 @@ def detect_west_coast(
     signed_by_sk: Optional[dict[str, float]] = None,
     prior_days: Optional[list[tuple[pd.DataFrame, pd.DataFrame]]] = None,
 ) -> list[PatternHit]:
-    """Detect repeat-coupon institutional outright clips (non-MAC, non-swap-spread)."""
-    if legs_raw.empty or structures_raw.empty:
-        return []
-    al = _counted_legs(legs_raw).copy()
-    if al.empty:
-        return []
-    rk, swk = roll_keys(al), switch_keys(al)
-    st = structures_raw[structures_raw["status"] == "active"]
-    ss_mask = st["swap_spread"].fillna(False).astype(bool) if "swap_spread" in st.columns else False
-    out_sk = set(
-        st.loc[
-            (st["structure_type"] == "outright") & (~st["structure_key"].isin(rk | swk)) & (~ss_mask),
-            "structure_key",
-        ]
-    )
-    ol = al[al["structure_key"].isin(out_sk) & (al["tenor_years"] >= WC_MIN_TENOR_YEARS)].copy()
+    """Detect repeat-coupon institutional standalone outright clips across separated waves."""
+    ol = _eligible_west_coast_legs(legs_raw, structures_raw)
     if ol.empty:
         return []
-    et = pd.to_datetime(ol["execution_ts"], utc=True).dt.tz_convert(NEW_YORK)
-    ol["et"] = et
-    ol["ny_hour"] = et.dt.hour + et.dt.minute / 60.0 + et.dt.second / 3600.0
     if as_of_hour is not None:
         ol = ol[ol["ny_hour"] < as_of_hour]
     if ol.empty:
         return []
 
-    ol["rate_r"] = ol["fixed_rate_pct"].round(5)
     prior_map = _extract_west_coast_history(prior_days) if prior_days else {}
 
     hits: list[PatternHit] = []
@@ -235,20 +261,41 @@ def detect_west_coast(
         eff_d, exp_d, rate_f = _as_date(eff), _as_date(exp), float(rate_r)
         if is_standard_mac_imm(eff_d, exp_d, rate_f):
             continue
-        big = grp[grp["dv01"] >= WC_MIN_CLIP_DV01]
+        grp = grp.sort_values("execution_ts")
         tot_dv01 = float(grp["dv01"].sum())
-        if (
-            len(big) < WC_MIN_LARGE_CLIPS
-            or grp["execution_ts"].nunique() < WC_MIN_TIMESTAMPS
-            or tot_dv01 < WC_MIN_TOTAL_DV01
-        ):
+        if tot_dv01 < WC_MIN_TOTAL_DV01:
             continue
 
+        # Collapse tight bursts (< WC_WAVE_GAP_SECONDS) into distinct execution waves so
+        # one allocated block dripping across accounts is not mistaken for repeat flow.
+        ts = pd.to_datetime(grp["execution_ts"], utc=True)
+        wave_id = (ts.diff().dt.total_seconds().fillna(WC_WAVE_GAP_SECONDS + 1) >= WC_WAVE_GAP_SECONDS).cumsum()
+        wave_dv = grp.groupby(wave_id)["dv01"].sum()
+        large_wave_ids = set(wave_dv[wave_dv >= WC_MIN_CLIP_DV01].index)
+        large_waves = len(large_wave_ids)
+
+        # Hybrid UFRO bar: off-market repeat-coupon flow with distinct upfronts across
+        # >= 2 large waves fires at 2 waves; par-rate (no-UFRO) repeats require >= 3 waves.
+        ufro_mask = grp["upfront_type"].notna()
+        ufro_large_waves = len(set(wave_id[ufro_mask]) & large_wave_ids)
+        ufro_amts = (
+            grp.loc[ufro_mask, "upfront_amount"].dropna()
+            if "upfront_amount" in grp.columns
+            else pd.Series(dtype=float)
+        )
+        distinct_upfronts = len(ufro_amts) < 2 or ufro_amts.round(2).nunique() >= 2
+        has_ufro_signal = ufro_large_waves >= WC_MIN_UFRO_WAVES and distinct_upfronts
+
+        min_waves = WC_MIN_UFRO_WAVES if has_ufro_signal else WC_MIN_PAR_WAVES
+        if large_waves < min_waves:
+            continue
+
+        big = grp[grp["dv01"] >= WC_MIN_CLIP_DV01]
         tenor = str(grp["tenor_label"].iloc[0])
         label = f"{tenor} {rate_f:.4f}% ({eff_d.isoformat()}->{exp_d.isoformat()})"
         venues = "/".join(sorted(v for v in grp["platform"].dropna().unique() if str(v).strip()))
-        n_ufro = int(grp["upfront_type"].notna().sum())
-        parts = [f"{len(big)}/{len(grp)} >=100k"]
+        n_ufro = int(ufro_mask.sum())
+        parts = [f"{len(big)}/{len(grp)} >=100k", f"{large_waves} waves"]
         if n_ufro == len(grp):
             parts.append("UFRO")
         elif n_ufro > 0:

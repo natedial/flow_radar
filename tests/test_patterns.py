@@ -544,3 +544,421 @@ def test_patterns_surfaced_in_daily_intraday_brief_and_manifest(tmp_path: Path) 
     assert "### Client Flow Patterns (Session to 12:00 ET)" in intra_md
     assert "2 in last 2h: $400k" in intra_md  # 10:15 and 11:30 clips in last 2h, out of 3 session clips
     assert "1 in last 2h: $80k" in intra_md
+
+
+def _pack_hits(hits: list) -> tuple[pd.DataFrame, pd.DataFrame]:
+    legs_df = legs_frame(
+        [l for h in hits for l in h.legs],
+        {l.leg_key: h.structure_key for h in hits for l in h.legs},
+    )
+    return legs_df, structures_frame(hits)
+
+
+def test_west_coast_excludes_package_legs_and_spread_candidates() -> None:
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+
+    # 1. Unmatched legs from multi-leg SDR packages -> must be EXCLUDED
+    pkg_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"PKG_{i}",
+                    execution_ts=_ts_est(D2, 10 + i, 0),
+                    event_ts=_ts_est(D2, 10 + i, 0),
+                    effective_date=date(2027, 3, 17),
+                    expiration_date=date(2047, 3, 17),
+                    tenor_years=20.0,
+                    tenor_label="20y",
+                    notional_mm=250.0,
+                    rate=4.87,
+                    dv01=340_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=6_000_000.0 + i * 500_000.0,
+                    package_indicator=True,
+                    package_id=f"pkg-roll-{i}",
+                    package_legs=10,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+        )
+        for i in range(1, 4)
+    ]
+
+    # 2. Unflagged candidate_invoice & candidate_mms outrights -> must be EXCLUDED
+    from flow_radar.treasury import TreasuryCalendar, TreasurySecurity
+
+    cal = TreasuryCalendar(
+        [
+            TreasurySecurity(
+                cusip="912828TY7",
+                security_type="Note",
+                original_term="10-Year",
+                tenor_label="10y",
+                issue_date=date(2023, 11, 15),
+                maturity_date=date(2033, 11, 15),
+                coupon_pct=4.5,
+            ),
+            TreasurySecurity(
+                cusip="912828OTR",
+                security_type="Note",
+                original_term="10-Year",
+                tenor_label="10y",
+                issue_date=date(2026, 11, 15),
+                maturity_date=date(2036, 11, 15),
+                coupon_pct=4.375,
+            ),
+        ]
+    )
+    cand_inv_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"CINV_{i}",
+                    execution_ts=_ts_est(D2, 9 + i, 0),
+                    event_ts=_ts_est(D2, 9 + i, 0),
+                    effective_date=date(2027, 3, 31),
+                    expiration_date=date(2033, 11, 15),
+                    forward_start_years=0.29,
+                    tenor_years=6.6,
+                    tenor_label="6.6y",
+                    notional_mm=400.0,
+                    rate=4.65,
+                    dv01=230_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=5_500_000.0 + i * 250_000.0,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+            treasury=cal,
+        )
+        for i in range(1, 4)
+    ]
+    cand_mms_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"CMMS_{i}",
+                    execution_ts=_ts_est(D2, 12 + i, 0),
+                    event_ts=_ts_est(D2, 12 + i, 0),
+                    effective_date=date(2026, 12, 17),
+                    expiration_date=date(2036, 11, 15),
+                    forward_start_years=0.0,
+                    tenor_years=9.9,
+                    tenor_label="9.9y",
+                    notional_mm=300.0,
+                    rate=4.5125,
+                    dv01=250_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=1_000_000.0 + i * 150_000.0,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+            treasury=cal,
+        )
+        for i in range(1, 4)
+    ]
+    assert all(h.spread_kind == "candidate_invoice" for h in cand_inv_hits)
+    assert all(h.spread_kind == "candidate_mms" for h in cand_mms_hits)
+
+    legs_df, structs_df = _pack_hits([*pkg_hits, *cand_inv_hits, *cand_mms_hits])
+    assert detect_west_coast(legs_df, structs_df) == []
+
+
+def test_west_coast_wave_collapsing_and_hybrid_ufro_bar() -> None:
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+
+    # 1. Single-burst bilateral allocation (6 clips over 5 min + 1 tiny stray clip 1h later) -> EXCLUDED
+    burst_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"BURST_{i}",
+                    execution_ts=_ts_est(D2, 10, i),
+                    event_ts=_ts_est(D2, 10, i),
+                    effective_date=date(2027, 2, 17),
+                    expiration_date=date(2057, 2, 17),
+                    tenor_years=30.0,
+                    tenor_label="30y",
+                    notional_mm=150.0,
+                    rate=4.6340,
+                    dv01=250_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        )
+        for i in range(6)
+    ]
+    burst_stray = build_hit(
+        StructureType.OUTRIGHT,
+        [
+            make_leg(
+                leg_key="BURST_STRAY",
+                execution_ts=_ts_est(D2, 11, 30),
+                event_ts=_ts_est(D2, 11, 30),
+                effective_date=date(2027, 2, 17),
+                expiration_date=date(2057, 2, 17),
+                tenor_years=30.0,
+                tenor_label="30y",
+                notional_mm=5.0,
+                rate=4.6340,
+                dv01=8_500.0,
+                platform="BILT",
+            )
+        ],
+        dv01,
+    )
+
+    # 2. Two-wave par-rate (no-UFRO) coincidence 30m apart -> EXCLUDED (needs >= 3 waves)
+    par_two_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"PAR2_{i}",
+                    execution_ts=_ts_est(D2, 11, 30 * i),
+                    event_ts=_ts_est(D2, 11, 30 * i),
+                    effective_date=date(2026, 12, 17),
+                    expiration_date=date(2036, 12, 17),
+                    tenor_years=10.0,
+                    tenor_label="10y",
+                    notional_mm=250.0,
+                    rate=4.8400,
+                    dv01=212_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        )
+        for i in range(2)
+    ]
+
+    # 3. Three-wave par-rate (no-UFRO) sustained repeat -> FIRES under hybrid rule
+    par_three_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"PAR3_{i}",
+                    execution_ts=_ts_est(D2, 9 + i, 0),
+                    event_ts=_ts_est(D2, 9 + i, 0),
+                    effective_date=date(2027, 1, 13),
+                    expiration_date=date(2037, 1, 13),
+                    tenor_years=10.0,
+                    tenor_label="10y",
+                    notional_mm=200.0,
+                    rate=4.4710,
+                    dv01=170_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        )
+        for i in range(3)
+    ]
+
+    # 4. Two-wave UFRO with DISTINCT upfront amounts (10m apart) -> FIRES
+    ufro_two_distinct = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"UFRO_OK_{i}",
+                    execution_ts=_ts_est(D2, 13, 10 * i),
+                    event_ts=_ts_est(D2, 13, 10 * i),
+                    effective_date=date(2026, 11, 25),
+                    expiration_date=date(2036, 11, 25),
+                    tenor_years=10.0,
+                    tenor_label="10y",
+                    notional_mm=250.0,
+                    rate=4.7250,
+                    dv01=212_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=4_789_729.19 if i == 0 else 4_812_500.00,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+        )
+        for i in range(2)
+    ]
+
+    # 5. Two-wave UFRO with IDENTICAL upfront amounts (clearing/novation pair) -> EXCLUDED
+    ufro_two_identical = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key=f"UFRO_DUP_{i}",
+                    execution_ts=_ts_est(D2, 10 + 2 * i, 7),
+                    event_ts=_ts_est(D2, 10 + 2 * i, 7),
+                    effective_date=date(2025, 3, 14),
+                    expiration_date=date(2034, 3, 14),
+                    tenor_years=7.2,
+                    tenor_label="7.2y",
+                    notional_mm=470.0,
+                    rate=3.5650,
+                    dv01=296_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=26_696_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        )
+        for i in range(2)
+    ]
+
+    legs_df, structs_df = _pack_hits(
+        [*burst_hits, burst_stray, *par_two_hits, *par_three_hits, *ufro_two_distinct, *ufro_two_identical]
+    )
+    hits = detect_west_coast(legs_df, structs_df)
+    by_label = {h.label: h for h in hits}
+    assert set(by_label) == {
+        "10y 4.4710% (2027-01-13->2037-01-13)",
+        "10y 4.7250% (2026-11-25->2036-11-25)",
+    }
+    assert "3 waves" in by_label["10y 4.4710% (2027-01-13->2037-01-13)"].detail
+    assert "2 waves" in by_label["10y 4.7250% (2026-11-25->2036-11-25)"].detail
+
+
+def test_west_coast_excludes_same_day_etrm_but_keeps_later_day_etrm_and_filters_history() -> None:
+    dv01 = StaticTenorDv01.from_yaml(default_dv01_path())
+
+    # 1. Same-day ETRM rebook: clip 1 terminated same NY day -> only 1 leg remains -> EXCLUDED
+    same_day_etrm_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key="ETRM_SAME_1",
+                    execution_ts=_ts_est(D2, 11, 1),
+                    event_ts=_ts_est(D2, 11, 1),
+                    terminated_ts=_ts_est(D2, 11, 12),
+                    termination_event="ETRM",
+                    effective_date=date(2026, 12, 17),
+                    expiration_date=date(2046, 12, 17),
+                    tenor_years=20.0,
+                    tenor_label="20y",
+                    notional_mm=150.0,
+                    rate=5.0590,
+                    dv01=210_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=1_000_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        ),
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key="ETRM_SAME_2",
+                    execution_ts=_ts_est(D2, 11, 12),
+                    event_ts=_ts_est(D2, 11, 12),
+                    effective_date=date(2026, 12, 17),
+                    expiration_date=date(2046, 12, 17),
+                    tenor_years=20.0,
+                    tenor_label="20y",
+                    notional_mm=150.0,
+                    rate=5.0590,
+                    dv01=210_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=1_050_000.0,
+                    platform="BILT",
+                )
+            ],
+            dv01,
+        ),
+    ]
+
+    # 2. Later-day ETRM (unwound on a subsequent day): still counts on execution day -> FIRES
+    later_day_etrm_hits = [
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key="ETRM_LATER_1",
+                    execution_ts=_ts_est(D2, 14, 0),
+                    event_ts=_ts_est(D2, 14, 0),
+                    terminated_ts=_ts_est(date(2026, 12, 16), 9, 0),
+                    termination_event="ETRM",
+                    effective_date=date(2026, 12, 11),
+                    expiration_date=date(2036, 12, 11),
+                    tenor_years=10.0,
+                    tenor_label="10y",
+                    notional_mm=250.0,
+                    rate=4.4670,
+                    dv01=212_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=450_000.0,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+        ),
+        build_hit(
+            StructureType.OUTRIGHT,
+            [
+                make_leg(
+                    leg_key="ETRM_LATER_2",
+                    execution_ts=_ts_est(D2, 14, 15),
+                    event_ts=_ts_est(D2, 14, 15),
+                    effective_date=date(2026, 12, 11),
+                    expiration_date=date(2036, 12, 11),
+                    tenor_years=10.0,
+                    tenor_label="10y",
+                    notional_mm=250.0,
+                    rate=4.4670,
+                    dv01=212_000.0,
+                    upfront_type="UFRO",
+                    upfront_amount=495_000.0,
+                    platform="TWSF",
+                )
+            ],
+            dv01,
+        ),
+    ]
+
+    # Prior day D1 has one package leg on the same coupon -> must NOT inflate multi-day history
+    prior_pkg = build_hit(
+        StructureType.OUTRIGHT,
+        [
+            make_leg(
+                leg_key="PRIOR_PKG",
+                execution_ts=_ts_est(D1, 10, 0),
+                event_ts=_ts_est(D1, 10, 0),
+                effective_date=date(2026, 12, 11),
+                expiration_date=date(2036, 12, 11),
+                tenor_years=10.0,
+                tenor_label="10y",
+                notional_mm=300.0,
+                rate=4.4670,
+                dv01=255_000.0,
+                upfront_type="UFRO",
+                upfront_amount=400_000.0,
+                package_indicator=True,
+                package_id="pkg-prior",
+                package_legs=6,
+                platform="TWSF",
+            )
+        ],
+        dv01,
+    )
+    prior_legs, prior_structs = _pack_hits([prior_pkg])
+    legs_df, structs_df = _pack_hits([*same_day_etrm_hits, *later_day_etrm_hits])
+
+    hits = detect_west_coast(legs_df, structs_df, prior_days=[(prior_legs, prior_structs)])
+    assert len(hits) == 1
+    assert hits[0].label == "10y 4.4670% (2026-12-11->2036-12-11)"
+    assert hits[0].multi_day_days == 1
+    assert hits[0].multi_day_dv01 is None
+
