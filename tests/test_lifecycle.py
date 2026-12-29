@@ -158,3 +158,47 @@ def test_missing_notional_column_does_not_crash() -> None:
     out = resolve_lifecycle(df).trades
     assert len(out) == 1
     assert pd.isna(out.loc[0, "first_notional"])
+
+
+FULL = {
+    "Notional amount-Leg 1": "100000000", "Notional currency-Leg 1": "USD", "Effective Date": "2026-01-07",
+    "Expiration Date": "2036-01-07", "UPI Underlier Name": "USD-SOFR-OIS Compound",
+    "Execution Timestamp": "2026-01-05T15:00:00Z", "Cleared": "I", "Fixed rate-Leg 1": "0.04",
+}
+PKG = ["Package transaction price", "Package transaction spread", "Other payment type", "Other payment amount"]
+
+
+def chain(*reports: dict) -> pd.Series:
+    """Resolve one trade: each report names the one before it, a minute later."""
+    rows = [
+        {**dict.fromkeys([*FULL, *PKG]), "Dissemination Identifier": str(i + 1),
+         "Original Dissemination Identifier": str(i) if i else None,
+         "Event timestamp": f"2026-01-05T15:0{i}:00Z", **r}
+        for i, r in enumerate(reports)
+    ]
+    out = resolve_lifecycle(pd.DataFrame(rows).astype(object).where(lambda d: d.notna(), pd.NA)).trades
+    assert len(out) == 1
+    return out.iloc[0]
+
+
+NEW = {**FULL, "Action type": "NEWT", "Event type": "TRAD"}
+
+
+def test_full_correction_clears_what_it_leaves_blank() -> None:
+    priced = {**NEW, "Package transaction price": "741,524", "Other payment type": "UFRO", "Other payment amount": "5"}
+    trade = chain(priced, {**FULL, "Action type": "CORR", "Package transaction spread": "741,674"})
+    assert pd.isna(trade["Package transaction price"])  # refiled as a spread
+    assert trade["Package transaction spread"] == "741,674"
+    assert pd.isna(trade["Other payment type"]) and pd.isna(trade["Other payment amount"])
+    assert trade["Event type"] == "TRAD"  # omitted on corrections, not cleared
+
+
+def test_partial_report_fills_back_only_to_the_last_full_report() -> None:
+    trade = chain(
+        {**NEW, "Package transaction price": "1"},
+        {**FULL, "Action type": "CORR", "Fixed rate-Leg 1": "0.041"},
+        {"Action type": "MODI", "Notional amount-Leg 1": "50000000"},
+    )
+    assert trade["Fixed rate-Leg 1"] == "0.041"
+    assert trade["Expiration Date"] == "2036-01-07"
+    assert pd.isna(trade["Package transaction price"])

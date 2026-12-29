@@ -24,6 +24,14 @@ NOTIONAL = "Notional amount-Leg 1"
 
 TERMS_ACTIONS = {"NEWT", "MODI", "CORR"}
 
+# A report carrying all of these restates the whole trade, so a field it leaves
+# blank was cleared (an upfront removed, a package price refiled as a spread).
+# Every SOFR MODI/CORR in the DTCC files of 14-17 Dec 2026 does (3,131 of 3,131).
+FULL_REPORT_FIELDS = (
+    NOTIONAL, "Notional currency-Leg 1", "Effective Date", "Expiration Date",
+    "UPI Underlier Name", EXEC_TS, "Cleared",
+)
+
 # Older file vintages spell the leg-1 notional differently; normalize.py accepts
 # the same aliases, so lifecycle must too.
 _NOTIONAL_ALIASES = ("Notional Amount 1", "Notional amount 1")
@@ -126,8 +134,16 @@ def resolve_lifecycle(df: pd.DataFrame) -> LifecycleResult:
     work = work.sort_values(["_root", "_event_ts_sort", ID], kind="stable")
 
     terms = work[work[ACTION].isin(TERMS_ACTIONS)]
-    filled = terms.groupby("_root", sort=False).ffill()
+    if set(FULL_REPORT_FIELDS) <= set(terms.columns):
+        full = terms[list(FULL_REPORT_FIELDS)].notna().all(axis=1)
+    else:
+        full = pd.Series(False, index=terms.index)
+    # a partial report takes what it omits from earlier ones, back to the last full report
+    restated = full.groupby(terms["_root"]).cumsum()
+    filled = terms.groupby([terms["_root"], restated], sort=False).ffill()
     filled["_root"] = terms["_root"]
+    # DTCC leaves the event type off corrections; that is never a cleared term
+    filled[EVENT] = terms.groupby("_root", sort=False)[EVENT].ffill()
     latest = filled.drop_duplicates("_root", keep="last").set_index("_root")
     n_terms = terms.groupby("_root").size()
 
