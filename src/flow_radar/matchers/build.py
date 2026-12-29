@@ -216,8 +216,7 @@ def _classify_spread(
         return StructureType.SPREAD, True, "other", f"{leg.tenor_label} Spread"
 
     # Unflagged outrights landing on exact CBOT CTD or active OTR maturity dates:
-    # keep as OUTRIGHT (preserving e.g. West Coast swaption-delta detection) and
-    # tag as candidates for EOD EFP/TRACE reconciliation.
+    # keep as OUTRIGHT and tag as candidates for EOD EFP/TRACE reconciliation.
     if not leg.package_indicator:
         if inv is not None:
             return StructureType.OUTRIGHT, False, "candidate_invoice", inv.contract
