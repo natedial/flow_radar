@@ -102,7 +102,9 @@ def test_old_or_future_only_mid_is_stale(offset) -> None:
 @pytest.mark.parametrize(
     "bad, reason",
     [
-        (leg(10, 4.0, upfront_type="UFRO", upfront_amount=1e5), "no_level"),
+        (leg(10, 4.0, upfront_type="UFRO", upfront_amount=None), "no_level"),
+        (leg(10, 4.0, upfront_type="UFRO", upfront_amount=1e5), "ambiguous_upfront"),
+        (leg(10, 4.5, upfront_type="UFRO", upfront_amount=4e6, notional_capped=True), "capped_upfront"),
         (leg(10, 4.0, post_priced=True), "post_priced"),
         (leg(10, 4.0, forward_start_years=1.0, effective_date=date(2027, 7, 21)), "forward_start"),
         (leg(10, 4.0, effective_date=date(2025, 7, 23)), "seasoned"),
@@ -228,3 +230,113 @@ def test_a_pricing_service_can_supply_leg_mids_directly() -> None:
     row = add_sides(compare_structures(structures_frame([hit]), lf, supplied), WIDTHS).iloc[0]
     assert row["edge_bp"] == pytest.approx(0.08)
     assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(0.8))
+
+
+def test_bootstrap_discount_curve_reprices_spot_and_flat_forwards() -> None:
+    import numpy as np
+    from flow_radar.compare import bootstrap_discount_curve
+
+    # Flat 4% par curve -> every forward swap must equal 4.000000%
+    tenors = np.array([1.0, 2.0, 5.0, 10.0, 30.0])
+    flat = bootstrap_discount_curve(tenors, np.full_like(tenors, 4.0))
+    for s, e in ((0.0, 2.0), (0.0, 10.0), (2.0, 5.0), (5.0, 10.0), (10.0, 30.0)):
+        assert flat.forward_par_rate_pct(s, e) == pytest.approx(4.0, abs=1e-9)
+
+    # Upward-sloping CURVE -> reprices every spot tenor exactly and yields steeper 5y5y forward
+    sloped = bootstrap_discount_curve(np.array(list(CURVE)), np.array(list(CURVE.values())))
+    for t, r in CURVE.items():
+        assert sloped.forward_par_rate_pct(0.0, t) == pytest.approx(r, abs=1e-9)
+    assert sloped.forward_par_rate_pct(5.0, 10.0) > CURVE[10.0]
+
+
+def test_forward_quoted_outright_and_pod_curve_infer_side() -> None:
+    import numpy as np
+    from flow_radar.compare import bootstrap_discount_curve
+
+    dc = bootstrap_discount_curve(np.array(list(CURVE)), np.array(list(CURVE.values())))
+    f_2y3y = dc.forward_par_rate_pct(2.0, 5.0)
+    f_5y5y = dc.forward_par_rate_pct(5.0, 10.0)
+
+    # 1. Forward-quoted 5y5y outright trading +0.04bp above bootstrapped mid -> pay (conf 0.8)
+    l_5y5y = make_leg(
+        leg_key="F5Y5Y", forward_start_years=5.0, tenor_years=5.0, tenor_label="5y",
+        effective_date=date(2031, 7, 21), expiration_date=date(2036, 7, 21),
+        rate=f_5y5y + 0.0004, dv01=100_000.0,
+    )
+    row = run(OUTRIGHT, l_5y5y)
+    assert row["mid_status"] == "ok"
+    assert row["mid_method"] == "forward_quoted"
+    assert row["mid_level"] == pytest.approx(f_5y5y, abs=1e-9)
+    assert row["edge_bp"] == pytest.approx(0.04, abs=1e-6)
+    assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(0.8))
+
+    # 2. Pod Shop staggered forward curve (2y3y / 5y5y) trading -0.10bp flatter -> rec (conf 1.0)
+    l_a = make_leg(
+        leg_key="PA", forward_start_years=2.0, tenor_years=3.0, tenor_label="3y",
+        effective_date=date(2028, 7, 21), expiration_date=date(2031, 7, 21),
+        rate=f_2y3y + 0.0010, dv01=100_000.0, package_indicator=True, package_id="p1", package_legs=2,
+    )
+    l_b = make_leg(
+        leg_key="PB", forward_start_years=5.0, tenor_years=5.0, tenor_label="5y",
+        effective_date=date(2031, 7, 21), expiration_date=date(2036, 7, 21),
+        rate=f_5y5y, dv01=100_000.0, package_indicator=True, package_id="p1", package_legs=2,
+    )
+    pod_row = run(CURVE_T, l_a, l_b)
+    assert pod_row["mid_method"] == "forward_quoted"
+    assert pod_row["edge_bp"] == pytest.approx(-0.10, abs=1e-6)
+    assert (pod_row["side"], pod_row["side_confidence"]) == ("rec", pytest.approx(1.0))
+
+    # 3. Forward-interpolated 3y5y (neither 3y nor 8y quoted) -> computes edge, side_reason=interpolated_mid
+    l_interp = make_leg(
+        leg_key="F3Y5Y", forward_start_years=3.0, tenor_years=5.0, tenor_label="5y",
+        effective_date=date(2029, 7, 21), expiration_date=date(2034, 7, 21),
+        rate=dc.forward_par_rate_pct(3.0, 8.0) + 0.0005, dv01=100_000.0,
+    )
+    irow = run(OUTRIGHT, l_interp)
+    assert irow["mid_status"] == "ok" and irow["mid_method"] == "forward_interpolated"
+    assert irow["edge_bp"] == pytest.approx(0.05, abs=0.01)
+    assert (irow["side"], irow["side_reason"]) == ("unknown", "interpolated_mid")
+
+    # 4. Stale 5y tick makes 5y5y stale_mid (never silently interpolates across a stale quoted node)
+    stale_5y = ticks((TS - timedelta(seconds=10), 0.0))
+    stale_5y.loc[stale_5y["tenor_years"] == 5.0, "ts"] = TS - timedelta(seconds=120)
+    assert run(OUTRIGHT, l_5y5y, mids=stale_5y)["side_reason"] == "stale_mid"
+
+
+def test_unambiguous_ufro_recovers_par_level_and_side_for_outright_and_curve() -> None:
+    import numpy as np
+    from flow_radar.compare import bootstrap_discount_curve
+
+    dc = bootstrap_discount_curve(np.array(list(CURVE)), np.array(list(CURVE.values())))
+    ann10 = dc.annuity(0.0, 10.0)
+    ann5 = dc.annuity(0.0, 5.0)
+
+    # 1. Spot 10y UFRO with coupon 3.50% (50bp below 4.00% mid), traded at 4.0005% (+0.05bp offer)
+    # Upfront = |3.50% - 4.0005%| * $100M * ann10
+    upfront10 = (0.040005 - 0.0350) * 100_000_000.0 * ann10
+    l_ufro = leg(10, 3.50, notional_mm=100.0, upfront_type="UFRO", upfront_amount=upfront10)
+    row = run(OUTRIGHT, l_ufro)
+    assert row["mid_status"] == "ok"
+    assert row["level"] == pytest.approx(4.0005, abs=1e-6)
+    assert row["edge_bp"] == pytest.approx(0.05, abs=1e-5)
+    assert (row["side"], row["side_confidence"]) == ("pay", pytest.approx(1.0))
+
+    # 2. Curve 5s10s where both legs carry UFRO (5y traded at 3.7000%, 10y traded at 3.9990% -> -0.10bp rec)
+    upfront5 = (0.0420 - 0.0370) * 200_000_000.0 * ann5
+    upfront10_rec = (0.039990 - 0.0350) * 100_000_000.0 * ann10
+    l5 = leg(5, 4.20, notional_mm=200.0, upfront_type="UFRO", upfront_amount=upfront5,
+             package_indicator=True, package_id="uc1", package_legs=2)
+    l10 = leg(10, 3.50, notional_mm=100.0, upfront_type="UFRO", upfront_amount=upfront10_rec,
+              package_indicator=True, package_id="uc1", package_legs=2)
+    crow = run(CURVE_T, l5, l10)
+    assert crow["mid_status"] == "ok"
+    assert crow["edge_bp"] == pytest.approx(-0.10, abs=1e-4)
+    assert (crow["side"], crow["side_confidence"]) == ("rec", pytest.approx(1.0))
+
+    # 3. Opting out via recover_upfronts=False returns no_level
+    hit = build_hit(OUTRIGHT, [l_ufro], DV01)
+    lf = legs_frame([l_ufro], {l_ufro.leg_key: hit.structure_key})
+    sf = structures_frame([hit])
+    cmp = compare_structures(sf, lf, leg_mids(lf, tick_mids(ticks())), recover_upfronts=False)
+    assert cmp.iloc[0]["mid_status"] == "no_level"
+

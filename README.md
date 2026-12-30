@@ -107,7 +107,7 @@ flow-radar brief --date 2026-12-11 --store data
 flow-radar brief --date 2026-12-11 --as-of 12:00 --window 2h --store data
 
 # Signed net-flow mode with external side-enrichment (.parquet, .csv, or .json)
-flow-radar brief --date 2026-12-11 --sides sides.parquet -o brief.md
+flow-radar brief --date 2026-12-11 --sides sides.parquet --reconciled reconciled.parquet -o brief.md
 ```
 
 - **Sectors** (mapped at each leg's end maturity): Front (`<=2y`), Belly (`3–7y`), 10y (`8–12y`), Long/Ultra (`15y+`). Headline tables exclude compressions, cancelled legs, rolls (`<0.6y`), and switches; rolls, switches, and swap spreads are summarized separately.
@@ -126,14 +126,28 @@ flow-radar brief --date 2026-12-11 --sides sides.parquet
 - **`--mids`:** a `.parquet` or `.csv` file, or a directory of `.parquet` files. One row per tick: `ts` (time zone required), `tenor_years`, `mid_pct` (par SOFR swap mid in percent; carry at least 5 decimals, 0.001bp). Tenors may tick independently.
 - **`--spread-mids`** (optional): the same with `mid_bp`, signed as in the store, for headline swap spreads. Matched-maturity, invoice and box spreads stay `needs_treasury_mid`.
 - **Another mid source:** `compare.tick_mids(df)` takes the same columns as a DataFrame, and `compare_structures` takes any table shaped like the output of `leg_mids` (one mid per leg), so an API client can replace either without touching the comparison or the side rule.
-- **Lookup:** each leg takes its tenor's last tick at or before its `execution_ts`, never a later one, and no older than `--max-age` (60 seconds). A swap within 5 days of a quoted tenor uses that quote; anything else is interpolated.
+- **Lookup & forward bootstrapping:** each spot leg takes its tenor's last tick at or before its `execution_ts`, never a later one, and no older than `--max-age` (60 seconds). Forward-starting legs (`--derive-forwards`, on by default) bootstrap an annual-pay SOFR OIS discount curve from the live spot ticks: swaps whose start and end dates both match quoted nodes get `mid_method = "forward_quoted"` and infer side; swaps with interpolated endpoints stay `interpolated_mid`.
+- **`UFRO` par-rate recovery (`--recover-upfronts`, on by default):** for uncapped `UFRO` legs, divides `upfront_amount` by `notional × annuity` to produce `coupon ± Δr` and selects the unique market-plausible rate when unambiguous against mid; coupons too close to mid stay `ambiguous_upfront`, and capped notionals stay `capped_upfront`.
 - **`edge_bp`** = traded level − mid level, in `level_convention`. Positive means above mid, steeper than mid, or belly above mid, and reads as `pay`; negative as `rec`.
 - **`side_confidence`** = `edge_bp` as a share of the standard distance from mid to the bid or offer: 0 at mid, 1 at or beyond either. Below `min_confidence` the side is `unknown`. The distances (outright and spread 0.05bp, curve 0.1bp, fly 0.2bp) are in [`config/bid_offer.yaml`](config/bid_offer.yaml).
 - **`side_reason`** says why a side is `unknown`:
-  - no usable mid or level: `no_level`, `needs_treasury_mid`, `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`;
+  - no usable mid or level: `no_level`, `ambiguous_upfront`, `capped_upfront`, `needs_treasury_mid`, `post_priced`, `seasoned`, `forward_start`, `stale_mid`, `outside_curve`, `no_leg`;
   - an edge that is weak evidence: `near_mid`, `off_market`, `interpolated_mid`, `package_leg` (an outright reported as part of a package), `level_conflict` (package price and leg rates disagree).
 
 The side is an inference about who crossed the spread. It goes to the output file only, never into the store.
+
+## Reconciling EOD spread candidates (`flow-radar reconcile`)
+
+Matches unflagged `candidate_invoice` outrights against CME Treasury futures EFP/block prints and `candidate_mms` outrights against FINRA TRACE Treasury prints one-to-one within time and size tolerances (respecting capped SDR notionals as floors), writing a sidecar file without mutating the store:
+
+```bash
+flow-radar reconcile --date 2026-12-15 --efp efp.parquet --trace trace.parquet -o reconciled.parquet
+flow-radar brief --date 2026-12-15 --reconciled reconciled.parquet
+```
+
+- **`--efp`:** `ts` (tz-aware), `contract` (e.g. `TYH7`), and `dv01` (USD/bp) or `contracts` (optional `yield_pct` recovers implied spread in bp).
+- **`--trace`:** `ts` (tz-aware), `maturity_date` (`YYYY-MM-DD`), and one of `dv01`, `notional`, or `par_mm` (optional `yield_pct`).
+- Passing `--reconciled` to `flow-radar brief` promotes matched candidates into Swap Spreads (`Invoice` / `MMS`) and reports reconciled totals alongside remaining EOD candidates.
 
 ## DV01 and the meaningful flag
 

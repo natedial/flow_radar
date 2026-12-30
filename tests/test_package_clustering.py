@@ -258,3 +258,88 @@ def test_ufro_multi_coupon_imm_consolidation_excluded_while_allocated_roll_kept(
     assert {l.leg_key for l in excluded} == {l.leg_key for l in consol}
     assert {l.leg_key for l in kept} == {l.leg_key for l in alloc_roll}
 
+
+def test_same_end_and_multi_tenor_ufro_compressions_excluded_while_allocated_fly_kept() -> None:
+    from datetime import date
+    from flow_radar.cluster import size_packages, split_compressions
+
+    # 1. Same-end-date multi-coupon UFRO compression (6 legs on one 30y swap at 3 coupons) -> EXCLUDED
+    same_end = [
+        make_leg(
+            leg_key=f"se{i}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2027, 4, 20), expiration_date=date(2057, 4, 20),
+            tenor_years=30.0, tenor_label="30y", forward_start_years=0.75,
+            rate=r, upfront_type="UFRO", package_key="pkg:same_end",
+        )
+        for i, r in enumerate([4.30, 4.30, 4.786, 4.786, 5.009, 5.009])
+    ]
+
+    # 2. Multi-tenor (>=4 mats) multi-coupon UFRO switch/compression (2y/5y/10y/30y x 2 coupons) -> EXCLUDED
+    multi_tenor = [
+        make_leg(
+            leg_key=f"mt_{t}_{j}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2026, 12, 16), expiration_date=date(2026 + t, 12, 16),
+            tenor_years=float(t), tenor_label=f"{t}y", forward_start_years=0.4,
+            rate=r, upfront_type="UFRO", package_key="pkg:mt_switch",
+        )
+        for t, (r1, r2) in [(2, (4.01, 4.97)), (5, (4.03, 4.99)), (10, (4.20, 5.07)), (30, (4.39, 5.12))]
+        for j, r in enumerate((r1, r2))
+    ]
+
+    # 3. Allocated 3-maturity Pod Shop UFRO fly (2 coupons per leg, only 3 maturities) -> KEPT
+    alloc_fly = [
+        make_leg(
+            leg_key=f"af_{f}_{j}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2026 + f, 11, 28), expiration_date=date(2031 + f, 11, 28),
+            tenor_years=5.0, tenor_label="5y", forward_start_years=float(f),
+            rate=r, upfront_type="UFRO", package_key="pkg:alloc_fly",
+        )
+        for f, (r1, r2) in [(10, (4.938, 4.990)), (15, (4.925, 4.950)), (20, (4.542, 4.548))]
+        for j, r in enumerate((r1, r2))
+    ]
+
+    kept, excluded = split_compressions(size_packages(same_end + multi_tenor + alloc_fly))
+    assert {l.leg_key for l in excluded} == {l.leg_key for l in same_end + multi_tenor}
+    assert {l.leg_key for l in kept} == {l.leg_key for l in alloc_fly}
+
+
+def test_seasoned_multi_maturity_portfolio_excluded_while_half_seasoned_roll_kept() -> None:
+    from datetime import date
+    from flow_radar.cluster import size_packages, split_compressions
+
+    # 1. 6-leg seasoned portfolio unwind (5/6 seasoned across 6 maturities) -> EXCLUDED
+    seas_port = [
+        make_leg(
+            leg_key=f"sp{i}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2025, 1 + i, 15) if i < 5 else date(2026, 7, 23),
+            expiration_date=date(2028 + i * 2, 1 + i, 15),
+            tenor_years=float(3 + i * 2), tenor_label=f"{3 + i * 2}y",
+            package_key="pkg:seas_port",
+        )
+        for i in range(6)
+    ]
+
+    # 2. 6-leg asymmetric IMM roll (3 seasoned + 3 new = 50%, NOT strict majority) -> KEPT
+    imm_roll = [
+        make_leg(
+            leg_key=f"ir_old_{t}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2026, 6, 17), expiration_date=date(2026 + t, 6, 17),
+            tenor_years=float(t), tenor_label=f"{t}y",
+            upfront_type="UFRO", rate=4.60, package_key="pkg:imm_roll",
+        )
+        for t in (10, 15, 20)
+    ] + [
+        make_leg(
+            leg_key=f"ir_new_{t}", event_ts=TS, execution_ts=TS,
+            effective_date=date(2026, 9, 16), expiration_date=date(2026 + t, 9, 16),
+            tenor_years=float(t), tenor_label=f"{t}y", forward_start_years=0.16,
+            upfront_type="UFRO", rate=4.55, package_key="pkg:imm_roll",
+        )
+        for t in (10, 15, 20)
+    ]
+
+    kept, excluded = split_compressions(size_packages(seas_port + imm_roll))
+    assert {l.leg_key for l in excluded} == {l.leg_key for l in seas_port}
+    assert {l.leg_key for l in kept} == {l.leg_key for l in imm_roll}
+
+

@@ -19,7 +19,7 @@ from typing import Mapping, Optional
 import pandas as pd
 import yaml
 
-from flow_radar.compare import INTERPOLATED, OK
+from flow_radar.compare import FORWARD_INTERPOLATED, INTERPOLATED, OK
 from flow_radar.models import StructureType
 
 PAY, REC, UNKNOWN = "pay", "rec", "unknown"
@@ -74,7 +74,7 @@ def _call(row, bid_offer: BidOffer) -> tuple[str, Optional[float], str]:
         return UNKNOWN, None, row.mid_status
     if row.in_package:
         return UNKNOWN, None, PACKAGE_LEG
-    if row.mid_method == INTERPOLATED:
+    if row.mid_method in (INTERPOLATED, FORWARD_INTERPOLATED):
         return UNKNOWN, None, INTERPOLATED_MID
     to_side = bid_offer.mid_to_side_bp[row.structure_type]
     if not pd.isna(row.leg_edge_bp) and round(abs(row.edge_bp - row.leg_edge_bp), 6) > to_side:
