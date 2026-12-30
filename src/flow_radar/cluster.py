@@ -96,6 +96,50 @@ def _is_ufro_consolidation(run: list[SwapLeg]) -> bool:
     return True
 
 
+# Minimum legs/maturities for multi-tenor UFRO coupon compressions and seasoned
+# portfolio unwinds; requiring >= 4 distinct maturities ensures 2-maturity curves
+# and 3-maturity flies (including multi-allocation blocks) are never compressed.
+_PORTFOLIO_MIN_MATURITIES = 4
+_SEASONED_PORTFOLIO_MIN_LEGS = 5
+_UFRO_MULTI_TENOR_MIN_LEGS = 6
+
+
+def _is_ufro_multi_coupon_compression(run: list[SwapLeg]) -> bool:
+    """True for all-UFRO packages compressing multiple legacy coupons on identical dates.
+
+    Covers two cases missed by `_is_ufro_consolidation` (which requires >=2 dates per bucket):
+    1. Same-end-maturity (end_span <= 0.35y) multi-coupon UFRO consolidation (e.g. 6 legs on
+       one 30y maturity at 3 legacy coupons).
+    2. Multi-tenor (>=6 legs, >=4 maturities) multi-coupon UFRO switches/compressions where
+       >=2 maturities carry multiple coupons covering at least half the package legs.
+    """
+    n = len(run)
+    if n < 3:
+        return False
+    if any(leg.upfront_type != "UFRO" or leg.tenor_years < 1.0 for leg in run):
+        return False
+
+    by_mat: dict[tuple, list[SwapLeg]] = defaultdict(list)
+    for leg in run:
+        by_mat[(leg.effective_date, leg.expiration_date)].append(leg)
+
+    mc_legs = 0
+    mc_mats = 0
+    for legs_on_mat in by_mat.values():
+        if len(legs_on_mat) >= 2 and len(
+            {round(l.fixed_rate_pct, 6) for l in legs_on_mat if l.fixed_rate_pct is not None}
+        ) >= 2:
+            mc_legs += len(legs_on_mat)
+            mc_mats += 1
+    if mc_mats == 0:
+        return False
+
+    ends = [leg.forward_start_years + leg.tenor_years for leg in run]
+    if (max(ends) - min(ends)) <= UFRO_CONSOLIDATION_MAX_GAP_YEARS:
+        return True
+    return n >= _UFRO_MULTI_TENOR_MIN_LEGS and len(by_mat) >= _PORTFOLIO_MIN_MATURITIES and mc_mats >= 2 and mc_legs * 2 >= n
+
+
 def is_compression_package(run: list[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS) -> bool:
     """Whether a package is a book compression or seasoned/UFRO consolidation roll."""
     n = len(run)
@@ -103,7 +147,7 @@ def is_compression_package(run: list[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS)
         return True
     if n < 3:
         return False
-    if _is_ufro_consolidation(run):
+    if _is_ufro_consolidation(run) or _is_ufro_multi_coupon_compression(run):
         return True
     n_seasoned = sum(1 for leg in run if _is_seasoned(leg))
     ends = [leg.forward_start_years + leg.tenor_years for leg in run]
@@ -114,8 +158,12 @@ def is_compression_package(run: list[SwapLeg], max_legs: int = MAX_PACKAGE_LEGS)
         n_seasoned >= 2 or n >= CONSOLIDATION_LARGE_MIN_LEGS
     ):
         return True
-    # Multi-sector seasoned portfolio roll-up / compression (e.g. 9-20 legs with seasoned swaps)
+    # Multi-sector seasoned portfolio roll-up / compression (e.g. 9-20 legs with seasoned swaps,
+    # or 5-8 legs across >=4 maturities with a strict majority of seasoned legs)
     if n >= CONSOLIDATION_LARGE_MIN_LEGS and n_seasoned >= 2:
+        return True
+    n_mats = len({(leg.effective_date, leg.expiration_date) for leg in run})
+    if n >= _SEASONED_PORTFOLIO_MIN_LEGS and n_mats >= _PORTFOLIO_MIN_MATURITIES and n_seasoned >= 3 and n_seasoned * 2 > n:
         return True
     return False
 
