@@ -221,12 +221,15 @@ class _DayPrepared:
     ss_keys: set[str]
     compression_legs: int
     cancelled_legs: int
+    reconciled_count: int = 0
+    reconciled_dv01: float = 0.0
 
 
 def _prepare_day(
     legs_raw: pd.DataFrame,
     structures_raw: pd.DataFrame,
     sides: Optional[pd.DataFrame] = None,
+    reconciled: Optional[pd.DataFrame] = None,
 ) -> _DayPrepared:
     active_legs = _counted_legs(legs_raw).copy()
     r_keys = roll_keys(active_legs)
@@ -237,6 +240,28 @@ def _prepare_day(
         active_structs["swap_spread"] = False
     if "capped" not in active_structs.columns:
         active_structs["capped"] = False
+
+    rec_count = 0
+    rec_dv01 = 0.0
+    if reconciled is not None and not reconciled.empty and not active_structs.empty:
+        rec_ok = reconciled[reconciled["reconciled"].fillna(False).astype(bool)]
+        if not rec_ok.empty:
+            kind_map = dict(zip(rec_ok["structure_key"].astype(str), rec_ok["reconciled_kind"]))
+            ref_map = dict(zip(rec_ok["structure_key"].astype(str), rec_ok["reconciled_ref"]))
+            hit_mask = active_structs["structure_key"].astype(str).isin(kind_map)
+            if hit_mask.any():
+                if "spread_kind" not in active_structs.columns:
+                    active_structs["spread_kind"] = None
+                if "spread_ref" not in active_structs.columns:
+                    active_structs["spread_ref"] = None
+                keys_hit = active_structs.loc[hit_mask, "structure_key"].astype(str)
+                active_structs.loc[hit_mask, "swap_spread"] = True
+                active_structs.loc[hit_mask, "structure_type"] = "spread"
+                active_structs.loc[hit_mask, "spread_kind"] = keys_hit.map(kind_map)
+                active_structs.loc[hit_mask, "spread_ref"] = keys_hit.map(ref_map)
+                rec_count = int(hit_mask.sum())
+                rec_dv01 = float(active_structs.loc[hit_mask, "dv01"].sum())
+
     ss_keys = set(active_structs.loc[active_structs["swap_spread"].fillna(False).astype(bool), "structure_key"])
 
     if not active_legs.empty:
@@ -331,6 +356,8 @@ def _prepare_day(
         ss_keys=ss_keys,
         compression_legs=comp_legs,
         cancelled_legs=cancel_legs,
+        reconciled_count=rec_count,
+        reconciled_dv01=rec_dv01,
     )
 
 
@@ -502,6 +529,7 @@ def build_daily_brief(
     cutoff: float,
     history_days: int = 5,
     sides: Optional[pd.DataFrame] = None,
+    reconciled: Optional[pd.DataFrame] = None,
     top_themes: int = 8,
     top_prints: int = 10,
 ) -> str:
@@ -513,7 +541,7 @@ def build_daily_brief(
         raise FileNotFoundError(f"No store partition for {day.isoformat()} under {store_root}")
 
     net_mode = sides is not None and not sides.empty
-    prep = _prepare_day(legs_raw, structs_raw, sides)
+    prep = _prepare_day(legs_raw, structs_raw, sides, reconciled=reconciled)
     sec = _sector_stats(prep.legs)
     avg_sec, avg_tot_clean, _, prior_days = _history_sector_averages(store_root, day, history_days)
     hist_label = _fmt_history(len(prior_days), max(1, history_days))
@@ -689,15 +717,21 @@ def build_daily_brief(
         ss_detail = f" ({ss_single} single-leg, {ss_box} curve boxes)"
     cand_note = ""
     if not prep.structures.empty and "spread_kind" in prep.structures.columns:
-        c_inv = int((prep.structures["spread_kind"] == "candidate_invoice").sum())
-        c_mms = int((prep.structures["spread_kind"] == "candidate_mms").sum())
+        inv_sub = prep.structures[prep.structures["spread_kind"] == "candidate_invoice"]
+        mms_sub = prep.structures[prep.structures["spread_kind"] == "candidate_mms"]
         c_parts = []
-        if c_inv:
-            c_parts.append(f"{c_inv} invoice")
-        if c_mms:
-            c_parts.append(f"{c_mms} MMS")
+        if not inv_sub.empty:
+            c_parts.append(f"{len(inv_sub)} invoice")
+        if not mms_sub.empty:
+            c_parts.append(f"{len(mms_sub)} MMS")
         if c_parts:
-            cand_note = f" | **EOD candidates:** {', '.join(c_parts)}"
+            cand_dv01 = float(inv_sub["dv01"].sum()) + float(mms_sub["dv01"].sum())
+            cand_note = f" | **EOD candidates:** {', '.join(c_parts)} ({_fmt_dv01_m(cand_dv01)}/bp)"
+    rec_note = (
+        f" | **Reconciled:** {_fmt_dv01_m(prep.reconciled_dv01)}/{prep.reconciled_count}"
+        if prep.reconciled_count > 0
+        else ""
+    )
     roll_cnt = len(prep.roll_keys & active_sk)
     switch_pairs = len(prep.switch_keys & active_sk) // 2
     capped_cnt = int(prep.structures["capped"].sum()) if not prep.structures.empty else 0
@@ -705,7 +739,7 @@ def build_daily_brief(
         [
             "",
             "### 6. Non-Directional & Reference Activity",
-            f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures{ss_detail}{cand_note}",
+            f"- **Swap Spreads:** {_fmt_dv01_m(tot_ss)}/bp across {len(ss_all)} structures{ss_detail}{rec_note}{cand_note}",
             f"- **Rolls (`<0.6y`):** {_fmt_dv01_m(tot_roll)}/bp across {roll_cnt} curves | **Switches:** {switch_pairs} pairs",
             f"- **Excluded:** {prep.compression_legs:,} compression/consolidation legs, {prep.cancelled_legs:,} cancelled | **Capped prints:** {capped_cnt}",
         ]
@@ -722,6 +756,7 @@ def build_intraday_brief(
     cutoff: float,
     history_days: int = 5,
     sides: Optional[pd.DataFrame] = None,
+    reconciled: Optional[pd.DataFrame] = None,
     top_themes: int = 6,
     top_prints: int = 10,
 ) -> str:
@@ -733,7 +768,7 @@ def build_intraday_brief(
         raise FileNotFoundError(f"No store partition for {day.isoformat()} under {store_root}")
 
     net_mode = sides is not None and not sides.empty
-    prep = _prepare_day(legs_raw, structs_raw, sides)
+    prep = _prepare_day(legs_raw, structs_raw, sides, reconciled=reconciled)
 
     as_of_hour = as_of.hour + as_of.minute / 60.0 + as_of.second / 3600.0
     win_start_hour = max(0.0, as_of_hour - window_minutes / 60.0)
